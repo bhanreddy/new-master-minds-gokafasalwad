@@ -1,9 +1,12 @@
 import { stopDriverLocationUpdates, reconcileDriverTracking } from '../services/driverLocationTask';
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
+import { useNavigationContainerRef } from 'expo-router';
+import { resetPortalNavigation } from '../utils/portalNavigation';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { supabase } from '../services/supabaseConfig';
 import { AuthService, isInternalSessionSwap } from '../services/authService';
 import { AuthSession, ValidatedUser } from '../types/auth';
+import { bindVerifiedSchool, sharedApp } from '../config/schoolScope';
 import { SCHOOL_ID } from '../constants/school';
 import { suppressTransientApiAlerts } from '../services/apiClient';
 import { isStudentRole } from '../utils/roleHelpers';
@@ -94,7 +97,17 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [session, setSession] = useState<AuthSession | null>(null);
+  const rootNavigation = useNavigationContainerRef();
+  const [session, commitSession] = useState<AuthSession | null>(null);
+  function setSession(next: AuthSession | null) {
+    if (bindVerifiedSchool(next?.validatedUser)) {
+      invalidateApiQueryCache();
+      setPortalContexts(null);
+      void resetFeatures();
+      if (next) void fetchFeatures({ force: true });
+    }
+    commitSession(next);
+  }
   const [loading, setLoading] = useState(true);
   const [authChecked, setAuthChecked] = useState(false);
   const [portalContexts, setPortalContexts] = useState<PortalContextsPayload | null>(null);
@@ -109,7 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const user = session?.validatedUser || null;
   const role = user?.role?.code || null;
   const isStudent = isStudentRole(role);
-  const schoolId = user ? SCHOOL_ID : null;
+  const schoolId = user ? (sharedApp ? Number(user.schoolId) : SCHOOL_ID) : null;
 
   useEffect(() => {
     if (!authChecked) return;
@@ -326,9 +339,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const storedSession = await AuthService.getSession();
         if (disposed || signingOut.current) return;
         if (storedSession) {
-          // Give the SDK time to hydrate before mounting protected screens, but
-          // keep the remembered identity usable when offline token recovery
-          // stalls. The shared recovery continues in the background.
+          // Local identity is enough to show the cached dashboard. Live token
+          // recovery runs independently; apiClient waits for usable auth before
+          // refreshing protected data.
           sessionRef.current = storedSession;
           authSessionSnapshotRef.current = storedSession;
           setSession(storedSession);
@@ -340,23 +353,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               await SessionPolicy.startSession(restoredRole as any);
             }
           })().catch(() => {});
-          const liveSession = await withStartupDeadline(
-            AuthService.restorePersistedSession().catch(() => null),
-            8000,
-            null,
-          );
-          if (disposed || signingOut.current ||
-              sessionRef.current?.validatedUser.userId !== storedSession.validatedUser.userId) return;
-          if (liveSession) {
-            sessionRef.current = liveSession;
-            authSessionSnapshotRef.current = liveSession;
-            setSession(liveSession);
-            backoffDelay.current = 1000;
-          } else {
-            // Offline or a temporarily unavailable auth server: keep the local
-            // identity and let the existing capped retry loop repair it later.
-            void handleRefresh(restoredRole || null);
-          }
+          void (async () => {
+            const liveSession = await withStartupDeadline(
+              AuthService.restorePersistedSession().catch(() => null),
+              8000,
+              null,
+            );
+            if (disposed || signingOut.current ||
+                sessionRef.current?.validatedUser.userId !== storedSession.validatedUser.userId) return;
+            if (liveSession) {
+              sessionRef.current = liveSession;
+              authSessionSnapshotRef.current = liveSession;
+              setSession(liveSession);
+              backoffDelay.current = 1000;
+            } else {
+              // Keep cached content visible while the capped retry loop repairs
+              // an offline/stalled session. Never re-enter the startup gate.
+              void handleRefresh(restoredRole || null);
+            }
+          })();
         } else {
           setSession(null);
         }
@@ -454,24 +469,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signIn = async (email: string, pass: string) => {
     signingOut.current = false;
-    setLoading(true);
-    try {
-      const result = await AuthService.signIn(email, pass);
-      if (result.session) {
-        setSession(result.session);
-        // Record the role so the role-based session policy + the student
-        // 401-suppression guard in apiClient/sessionManager work. Without this
-        // the policy layer stays empty and parents (student role) get evicted
-        // on the first transient 401.
-        const roleCode = result.session.validatedUser?.role?.code;
-        if (roleCode) {
-          await SessionPolicy.startSession(roleCode as any);
-        }
+    const result = await AuthService.signIn(email, pass);
+    if (result.session) {
+      authSessionSnapshotRef.current = result.session;
+      sessionRef.current = result.session;
+      setSession(result.session);
+      const roleCode = result.session.validatedUser?.role?.code;
+      if (roleCode) {
+        resetPortalNavigation(rootNavigation, roleCode, { retainAuthRoute: true });
+        // Session metadata is diagnostic. The login form owns submit progress.
+        void SessionPolicy.startSession(roleCode as any).catch(() => {});
       }
-      return result;
-    } finally {
-      setLoading(false);
     }
+    return result;
   };
 
   const signInWithQr = async (qrPayload: string) => {
@@ -480,9 +490,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const result = await AuthService.signInWithQr(qrPayload);
       if (result.session) {
+        authSessionSnapshotRef.current = result.session;
+        sessionRef.current = result.session;
         setSession(result.session);
         const roleCode = result.session.validatedUser?.role?.code;
-        if (roleCode) await SessionPolicy.startSession(roleCode as any);
+        if (roleCode) {
+          resetPortalNavigation(rootNavigation, roleCode, { retainAuthRoute: true });
+          await SessionPolicy.startSession(roleCode as any);
+        }
       }
       return result;
     } finally {
@@ -556,6 +571,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const roleCode = result.session.validatedUser?.role?.code;
       if (roleCode) {
         // Diagnostic metadata must not delay navigation after auth is committed.
+        // Reset synchronously before callers push a notification destination or
+        // replace the switcher. replace alone leaves other accounts underneath.
+        resetPortalNavigation(rootNavigation, roleCode);
         void SessionPolicy.startSession(roleCode as any).catch(() => {});
       }
       try {
@@ -608,9 +626,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (payload.activeContext) {
       const updated = await AuthService.applyPortalContext(payload.activeContext, payload);
       if (updated) {
+        authSessionSnapshotRef.current = updated;
+        sessionRef.current = updated;
         setSession(updated);
         const roleCode = updated.validatedUser?.role?.code;
         if (roleCode) {
+          resetPortalNavigation(rootNavigation, roleCode);
           await SessionPolicy.startSession(roleCode as any);
         }
       }
@@ -630,12 +651,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     void (async () => {
       const cached = await getCachedPortalContexts();
-      if (cached) setPortalContexts(cached);
+      if (sessionRef.current !== session) return;
+      if (cached && !sharedApp) setPortalContexts(cached);
       if (session.validatedUser?.portalContexts) {
         setPortalContexts(session.validatedUser.portalContexts);
       }
     })();
-  }, [session?.validatedUser?.userId]);
+  }, [session]);
 
   return (
     <AuthContext.Provider value={{

@@ -1,6 +1,7 @@
 import { api } from './apiClient';
 import { buildAccountsAssessmentPrint, type AccountsAssessmentPrintData } from '../utils/assessmentPrint';
 import type { ResultRankingMethod } from '../utils/assessmentGrading';
+import type { MarksPdfOrientation } from '../utils/assessmentMarksPrint';
 
 export interface AccountsMarksExam {
   id: string;
@@ -16,6 +17,7 @@ export interface AccountsMarksExam {
   class_count: number;
   section_count: number;
   class_ids: string[];
+  class_section_ids?: string[];
 }
 
 export interface AccountsMarksClassSection {
@@ -29,6 +31,8 @@ export interface AccountsMarksClassSection {
 
 export type AccountsMarksResultFilter = 'all' | 'pass' | 'fail' | 'absent' | 'incomplete';
 export type AccountsMarksPrintMode = 'original' | 'passing_criteria';
+export type SpecialMarksPdfOrder = 'roll_number' | 'rank_asc';
+export type SpecialMarksPdfLayout = 'by_section' | 'combined';
 
 export interface AccountsMarksExportFilters {
   classId?: string;
@@ -38,6 +42,8 @@ export interface AccountsMarksExportFilters {
 
 export interface AccountsMarksPrintFilters extends AccountsMarksExportFilters {
   marksMode?: AccountsMarksPrintMode;
+  pdfOrder?: SpecialMarksPdfOrder;
+  pdfLayout?: SpecialMarksPdfLayout;
 }
 
 export interface AccountsMarksContext {
@@ -51,6 +57,7 @@ export interface AccountsMarksPrintDocument {
   page_count: number;
   student_count: number;
   marks_mode?: AccountsMarksPrintMode;
+  pdf_orientation?: MarksPdfOrientation;
 }
 
 const exportParams = (filters: AccountsMarksExportFilters) => {
@@ -70,6 +77,13 @@ export const AccountsMarksService = {
   ): Promise<AccountsMarksPrintDocument> => {
     const params = exportParams(filters);
     params.set('format', 'print');
+    if (exam.exam_type === 'special') {
+      if (filters.pdfOrder && filters.pdfOrder !== 'roll_number') params.set('pdf_order', filters.pdfOrder);
+      if (filters.pdfLayout && filters.pdfLayout !== 'by_section') params.set('pdf_layout', filters.pdfLayout);
+      return api.get<AccountsMarksPrintDocument>(
+        `/results/accounts/exams/${exam.id}/marks/export?${params.toString()}`, undefined, { silent: true },
+      );
+    }
     params.set('renderer', 'client');
     const data = await api.get<AccountsAssessmentPrintData>(
       `/results/accounts/exams/${exam.id}/marks/export?${params.toString()}`, undefined, { silent: true },

@@ -10,7 +10,7 @@ import {
   Platform,
   useWindowDimensions,
 } from 'react-native';
-import { useNavigation, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, type Href } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeInDown, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -28,12 +28,12 @@ interface Props {
 }
 
 export default function StaffAttendanceQuickCard({ isDark }: Props) {
-  const navigation = useNavigation();
+  const router = useRouter();
   const { theme } = useTheme();
   const { width, fontScale } = useWindowDimensions();
   const compact = width < 500 || fontScale > 1.3;
-  const openAttendance = (autoAction?: 'check_in' | 'check_out') => {
-    (navigation as any).navigate('attendance', { autoAction });
+  const openAttendance = () => {
+    router.push('/my-attendance' as Href);
   };
   const [loading, setLoading] = useState<boolean>(true);
   const [status, setStatus] = useState<TodayAttendanceStatus | null>(null);
@@ -79,22 +79,8 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
   };
 
   const handleActionPress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    if (!status) {
-      openAttendance();
-      return;
-    }
-    if (status.device_registration_status !== 'approved') {
-      openAttendance();
-      return;
-    }
-    if (status.can_check_in) {
-      openAttendance('check_in');
-    } else if (status.can_check_out) {
-      openAttendance('check_out');
-    } else {
-      openAttendance();
-    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    openAttendance();
   };
 
   const ink = theme.colors.textStrong;
@@ -126,6 +112,7 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
     ? (/campus/i.test(campusRaw) ? campusRaw : `${campusRaw} Campus`)
     : 'Your campus';
 
+  const phoneInUse = status?.blocking_reasons?.includes('DEVICE_OWNED_BY_ANOTHER_STAFF');
   const getStatusBadge = () => {
     if (status?.enforcement_mode === 'disabled') {
       return {
@@ -135,9 +122,9 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
         icon: 'moon-outline',
       };
     }
-    if (status?.device_registration_status === 'none') {
+    if (phoneInUse || status?.device_registration_status === 'none') {
       return {
-        label: 'Phone needed',
+        label: phoneInUse ? 'View only' : 'Phone needed',
         color: '#B45309',
         bg: isDark ? 'rgba(245,158,11,0.16)' : BRAND.amberSoft,
         icon: 'phone-portrait-outline',
@@ -200,6 +187,7 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
   };
 
   const getCaption = () => {
+    if (phoneInUse) return 'Use your own phone to mark attendance.';
     if (status?.enforcement_mode === 'disabled') return 'Check-in is paused. Register your phone to be ready.';
     if (status?.device_registration_status === 'none') return 'Register this phone, then check in with one tap.';
     if (status?.device_registration_status === 'pending') return 'Waiting on office approval to check in.';
@@ -226,7 +214,7 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
     ? 'Check in'
     : status?.can_check_out
       ? 'Check out'
-      : status?.device_registration_status === 'none'
+      : status?.device_registration_status === 'none' && !phoneInUse
         ? 'Register'
         : status?.device_registration_status === 'pending'
           ? 'See status'
@@ -242,9 +230,9 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
   return (
     <Animated.View
       entering={FadeInDown.duration(300)}
-      style={[animStyle, styles.wrap]}
+      style={styles.wrap}
     >
-      <Pressable
+      <Animated.View style={animStyle}><Pressable
         accessibilityRole="button"
         accessibilityLabel="Open My Attendance"
         onPress={handlePressCard}
@@ -334,7 +322,7 @@ export default function StaffAttendanceQuickCard({ isDark }: Props) {
           </View>
         )}
         </View>
-      </Pressable>
+      </Pressable></Animated.View>
     </Animated.View>
   );
 }

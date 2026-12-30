@@ -15,7 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import AdminHeader from '../../src/components/AdminHeader';
 import HtmlPreview from '../../src/components/HtmlPreview';
 import AccountsMarksFilterSelect from '../../src/components/accounts/AccountsMarksFilterSelect';
-import { printAssessmentMarks } from '../../src/utils/assessmentMarksPrint';
+import { downloadSpecialMarksPdf, printAssessmentMarks } from '../../src/utils/assessmentMarksPrint';
 import { useAccountsWebChrome } from '../../src/contexts/AccountsWebChromeContext';
 import { useTheme } from '../../src/hooks/useTheme';
 import type { Theme } from '../../src/theme/themes';
@@ -27,6 +27,8 @@ import {
   AccountsMarksPrintMode,
   AccountsMarksResultFilter,
   AccountsMarksService,
+  type SpecialMarksPdfLayout,
+  type SpecialMarksPdfOrder,
 } from '../../src/services/accountsMarksService';
 
 const rankingLabels = {
@@ -41,6 +43,16 @@ const resultFilters: { value: AccountsMarksResultFilter; label: string }[] = [
   { value: 'fail', label: 'Fail (incl. absent)' },
   { value: 'absent', label: 'Absent only' },
   { value: 'incomplete', label: 'Incomplete marks' },
+];
+
+const pdfOrderOptions: { value: SpecialMarksPdfOrder; label: string }[] = [
+  { value: 'roll_number', label: 'Roll number' },
+  { value: 'rank_asc', label: 'Rank (ascending)' },
+];
+
+const pdfLayoutOptions: { value: SpecialMarksPdfLayout; label: string }[] = [
+  { value: 'by_section', label: 'Section by section' },
+  { value: 'combined', label: 'Combined by class' },
 ];
 
 const examTypeLabel = (type: string) => ({
@@ -65,6 +77,9 @@ export default function AccountsMarksExportScreen() {
   const [rankingMethod, setRankingMethod] = useState<keyof typeof rankingLabels>('competition');
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfOrder, setPdfOrder] = useState<SpecialMarksPdfOrder>('roll_number');
+  const [pdfLayout, setPdfLayout] = useState<SpecialMarksPdfLayout>('by_section');
   const [preparingPrint, setPreparingPrint] = useState(false);
   const [printMarksMode, setPrintMarksMode] = useState<AccountsMarksPrintMode>('original');
   const [printing, setPrinting] = useState(false);
@@ -90,10 +105,13 @@ export default function AccountsMarksExportScreen() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const examSections = useMemo(() => classSections.filter((section) =>
-    section.academic_year_id === selectedExam?.academic_year_id
-    && (selectedExam.class_ids || []).includes(section.class_id),
-  ), [classSections, selectedExam]);
+  const examSections = useMemo(() => {
+    if (!selectedExam) return [];
+    const configuredSections = selectedExam.exam_type === 'special' && selectedExam.class_section_ids
+      ? new Set(selectedExam.class_section_ids) : null;
+    return classSections.filter((section) => section.academic_year_id === selectedExam.academic_year_id
+      && (configuredSections ? configuredSections.has(section.id) : (selectedExam.class_ids || []).includes(section.class_id)));
+  }, [classSections, selectedExam]);
   const classOptions = useMemo(() => [...new Map(examSections.map((section) => [
     section.class_id,
     { id: section.class_id, name: section.class_name },
@@ -110,6 +128,8 @@ export default function AccountsMarksExportScreen() {
   const selectedResultLabel = resultFilters.find((option) => option.value === resultFilter)?.label || 'All students';
   const hasActiveFilters = Boolean(selectedClassId || selectedSectionId || resultFilter !== 'all');
   const canPrintAssessment = selectedExam?.exam_type === 'fa_results' || selectedExam?.exam_type === 'sa_results';
+  const isSpecialExam = selectedExam?.exam_type === 'special';
+  const hasPdfOptions = isSpecialExam && (pdfOrder !== 'roll_number' || pdfLayout !== 'by_section');
 
   useEffect(() => {
     if (selectedClassId && !classOptions.some((option) => option.id === selectedClassId)) {
@@ -122,12 +142,18 @@ export default function AccountsMarksExportScreen() {
     }
   }, [classOptions, sectionOptions, selectedClassId, selectedSectionId]);
 
-  const chooseExam = useCallback((exam: AccountsMarksExam) => {
-    setSelectedExam(exam);
+  const resetExportFilters = useCallback(() => {
     setSelectedClassId('');
     setSelectedSectionId('');
     setResultFilter('all');
+    setPdfOrder('roll_number');
+    setPdfLayout('by_section');
   }, []);
+
+  const chooseExam = useCallback((exam: AccountsMarksExam) => {
+    setSelectedExam(exam);
+    resetExportFilters();
+  }, [resetExportFilters]);
 
   const download = useCallback(async () => {
     if (!selectedExam) return;
@@ -144,6 +170,28 @@ export default function AccountsMarksExportScreen() {
       setDownloading(false);
     }
   }, [resultFilter, selectedClassId, selectedExam, selectedSectionId]);
+
+  const downloadPdf = useCallback(async () => {
+    if (selectedExam?.exam_type !== 'special') return;
+    try {
+      setDownloadingPdf(true);
+      const report = await AccountsMarksService.getPrintDocument(selectedExam, {
+        classId: selectedClassId || undefined,
+        sectionId: selectedSectionId || undefined,
+        resultStatus: resultFilter,
+        pdfOrder,
+        pdfLayout,
+      });
+      const name = selectedExam.name.replace(/[^A-Za-z0-9_-]+/g, '-');
+      const layoutSuffix = pdfLayout === 'combined' ? '-combined' : '';
+      const orderSuffix = pdfOrder === 'rank_asc' ? '-rank-order' : '';
+      await downloadSpecialMarksPdf(report.html, `${name || 'special-exam'}-marks${layoutSuffix}${orderSuffix}.pdf`, report.pdf_orientation);
+    } catch (requestError: any) {
+      alertCompat('Download failed', requestError?.message || 'Could not create the marks PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }, [pdfLayout, pdfOrder, resultFilter, selectedClassId, selectedExam, selectedSectionId]);
 
   const previewPrint = useCallback(async () => {
     if (!selectedExam) return;
@@ -192,11 +240,11 @@ export default function AccountsMarksExportScreen() {
           {!loading && !error && selectedExam && <View style={styles.filtersCard}>
             <View style={styles.filtersHeader}>
               <Text style={styles.filtersTitle}>Print & export filters</Text>
-              {(hasActiveFilters || (canPrintAssessment && printMarksMode !== 'original')) && <TouchableOpacity accessibilityRole="button" accessibilityLabel="Reset marks filters" onPress={() => { setSelectedClassId(''); setSelectedSectionId(''); setResultFilter('all'); setPrintMarksMode('original'); }}><Text style={styles.resetText}>Reset filters</Text></TouchableOpacity>}
+              {(hasActiveFilters || hasPdfOptions || (canPrintAssessment && printMarksMode !== 'original')) && <TouchableOpacity accessibilityRole="button" accessibilityLabel="Reset marks filters" onPress={() => { resetExportFilters(); setPrintMarksMode('original'); }}><Text style={styles.resetText}>Reset filters</Text></TouchableOpacity>}
             </View>
             <View style={styles.filterRow}>
               <AccountsMarksFilterSelect label="Exam" value={selectedExam.id} options={exams.map(exam => ({ value: exam.id, label: `${exam.name} · ${exam.academic_year}` }))} onChange={value => { const exam = exams.find(item => item.id === value); if (exam) chooseExam(exam); }} style={styles.examFilter} />
-              <AccountsMarksFilterSelect label="Class" value={selectedClassId} options={[{ value: '', label: 'All classes' }, ...classOptions.map(option => ({ value: option.id, label: option.name }))]} onChange={value => { setSelectedClassId(value); setSelectedSectionId(''); }} />
+              <AccountsMarksFilterSelect label="Class" value={selectedClassId} options={[{ value: '', label: 'All classes' }, ...classOptions.map(option => ({ value: option.id, label: option.name }))]} onChange={value => { setSelectedClassId(value); if (!isSpecialExam) setSelectedSectionId(''); }} />
               <AccountsMarksFilterSelect label="Section" value={selectedSectionId} options={[{ value: '', label: 'All sections' }, ...sectionOptions.map(option => ({ value: option.id, label: option.name }))]} onChange={setSelectedSectionId} />
               <AccountsMarksFilterSelect label="Result status" value={resultFilter} options={resultFilters} onChange={value => setResultFilter(value as AccountsMarksResultFilter)} style={styles.resultFilter} />
               {canPrintAssessment && <AccountsMarksFilterSelect label="Printed marks" value={printMarksMode} options={[{ value: 'original', label: 'Original marks' }, { value: 'passing_criteria', label: 'Passing criteria (36%)' }]} onChange={value => setPrintMarksMode(value as AccountsMarksPrintMode)} disabled={preparingPrint} style={styles.printModeFilter} />}
@@ -225,6 +273,20 @@ export default function AccountsMarksExportScreen() {
             <Text style={styles.rankingText}>{rankingLabels[rankingMethod]}</Text>
           </View>
           <View style={styles.actionGrid}>
+            {isSpecialExam && <View style={styles.printCard}>
+              <View style={styles.actionHeading}><Ionicons name="document-outline" size={19} color="#047857" /><Text style={styles.filtersTitle}>PDF marks list</Text></View>
+              <View style={styles.filterRow}>
+                <AccountsMarksFilterSelect label="PDF order" value={pdfOrder} options={pdfOrderOptions} onChange={value => setPdfOrder(value as SpecialMarksPdfOrder)} disabled={downloadingPdf} style={styles.pdfFilter} />
+                <AccountsMarksFilterSelect label="PDF layout" value={pdfLayout} options={pdfLayoutOptions} onChange={value => setPdfLayout(value as SpecialMarksPdfLayout)} disabled={downloadingPdf} style={styles.pdfFilter} />
+              </View>
+              <Text style={[styles.actionHint, styles.modeNote]}>{pdfLayout === 'combined'
+                ? 'One register per class, with all selected sections together. Rank order uses class rank.'
+                : 'One register per section. Rank order uses section rank.'}</Text>
+              <TouchableOpacity accessibilityRole="button" disabled={downloadingPdf} style={[styles.printButton, downloadingPdf && styles.disabled]} onPress={downloadPdf}>
+                {downloadingPdf ? <ActivityIndicator color="#FFFFFF" /> : <Ionicons name="download-outline" size={20} color="#FFFFFF" />}
+                <Text style={styles.downloadText}>{downloadingPdf ? 'Creating marks PDF…' : 'Download PDF'}</Text>
+              </TouchableOpacity>
+            </View>}
             {canPrintAssessment && <View style={styles.printCard}>
               <View style={styles.actionHeading}><Ionicons name="print-outline" size={19} color="#047857" /><Text style={styles.filtersTitle}>Assessment marks list</Text></View>
               <Text style={styles.actionHint}>{selectedExam.exam_type === 'sa_results'
@@ -243,7 +305,9 @@ export default function AccountsMarksExportScreen() {
             </View>}
             <View style={styles.exportCard}>
               <View style={styles.actionHeading}><Ionicons name="download-outline" size={19} color="#2563EB" /><Text style={styles.filtersTitle}>Excel workbook</Text></View>
-              <Text style={styles.actionHint}>One workbook for the selected classes and sections, including marks, grades, totals, percentages and original class ranks.</Text>
+              <Text style={styles.actionHint}>{selectedExam.exam_type === 'special'
+                ? 'Subject marks and GPA, total marks, total percentage, total GPA, verdict, and both section and complete class ranks.'
+                : 'One workbook for the selected classes and sections, including marks, grades, totals, percentages and original class ranks.'}</Text>
               <View style={styles.modeNote}>
                 <Text style={styles.modeTitle}>Original marks</Text>
                 <Text style={styles.actionHint}>Excel always uses saved marks. Exam, class, section and result filters apply to this download.</Text>
@@ -300,6 +364,7 @@ const createStyles = (theme: Theme, isDark: boolean, compact: boolean) => StyleS
   examFilter: { flexGrow: 1.5, flexBasis: compact ? '100%' : 220 },
   resultFilter: { flexBasis: compact ? 130 : 165 },
   printModeFilter: { flexBasis: compact ? 130 : 190 },
+  pdfFilter: { flexBasis: 155 },
   stateCard: { minHeight: 170, padding: 24, borderRadius: 20, alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: theme.colors.card, borderWidth: 1, borderColor: theme.colors.border },
   stateText: { color: theme.colors.textSecondary, fontSize: 13, textAlign: 'center' },
   retryButton: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 11, backgroundColor: '#2563EB' },

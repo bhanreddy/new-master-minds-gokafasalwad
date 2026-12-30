@@ -1,4 +1,5 @@
-import { Stack } from 'expo-router';
+import { useSchoolRouteFeatureGuard } from '../src/hooks/useFeatures';
+import { Stack, usePathname } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { CustomAlertProvider, ensurePortalRoot } from '../src/components/CustomAlert';
 import { validateBuildConfig } from '../src/constants/school';
@@ -7,7 +8,7 @@ import { AuthProvider, useAuth } from '../src/hooks/useAuth';
 import { ThemeProvider, ThemeContext } from '../src/context/ThemeContext';
 import { ThemeProvider as NavThemeProvider, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
-import { useContext, useState, useEffect } from 'react';
+import { useContext, useState, useEffect, useCallback } from 'react';
 import { View, Text, ScrollView, Platform, StyleSheet, Alert, useWindowDimensions } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -19,6 +20,8 @@ import { useNotifications } from '../src/hooks/useNotifications';
 import { useAuthGuard } from '../src/hooks/useAuthGuard';
 import { useNotificationObserver } from '../src/hooks/useNotificationObserver';
 import { useAdminScreenUsage } from '../src/hooks/useAdminScreenUsage';
+import { WelcomeTransitionProvider } from '../src/components/auth/WelcomeTransition';
+import { welcomeBehindLogin } from '../src/components/auth/entranceMotion';
 import { AuthGate } from '../src/components/AuthGate';
 import FingerprintLockGate from '../src/components/FingerprintLockGate';
 import SchoolRibbon, {
@@ -26,7 +29,6 @@ import SchoolRibbon, {
   SCHOOL_RIBBON_OVERLAP,
   WEB_DESKTOP_RIBBON_MIN_WIDTH,
 } from '../src/components/SchoolRibbon';
-import { useSchoolHeader } from '../src/hooks/useSchoolHeader';
 import { notificationManager } from '../src/services/notificationManager';
 // Side-effect import: registers the driver background-location task in global
 // scope so a headless OS restart of the foreground service can find it.
@@ -49,11 +51,11 @@ import FestivalPosterGate from '../src/components/FestivalPosterGate';
 import PopupQueueProvider from '../src/features/popups/components/PopupQueueProvider';
 import { TourProvider, TourOverlayHost } from '../src/features/app-tour';
 import { selectDisposableVersionCacheKeys } from '../src/utils/updateCachePolicy';
-import AppStartupScreen from '../src/components/AppStartupScreen';
+import StartupSplashHandoff from '../src/components/StartupSplashHandoff';
 
 export { default as ErrorBoundary } from '../src/components/RouteErrorBoundary';
 
-// Keep the splash screen visible while we fetch resources
+// Keep one native launch screen until local identity and privacy are ready.
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function hideSplash() {
@@ -61,12 +63,11 @@ function hideSplash() {
 }
 
 export default function Layout() {
-  const [loaded, error] = useFonts({
+  // Preload icons alongside local session restoration, never ahead of it.
+  useFonts({
     ...FontAwesome5.font
   });
 
-  const [fontWaitExpired, setFontWaitExpired] = useState(false);
-  const appReady = loaded || Boolean(error) || fontWaitExpired;
   const [buildConfigError, setBuildConfigError] = useState<string | null>(null);
   const { updateRequired } = useVersionCheck();
   const playUpdate = usePlayStoreUpdate(updateRequired);
@@ -123,17 +124,6 @@ export default function Layout() {
 
 
 
-  useEffect(() => {
-    if (loaded || error) return;
-    // Icons can finish loading later; they must never hold the entire app open.
-    const timer = setTimeout(() => setFontWaitExpired(true), 3000);
-    return () => clearTimeout(timer);
-  }, [loaded, error]);
-
-  if (!appReady) {
-    return <AppStartupScreen onLayout={hideSplash} />;
-  }
-
   if (updateRequired) {
     return (
       <View style={styles.gestureRoot} onLayout={hideSplash}>
@@ -161,7 +151,7 @@ export default function Layout() {
   }
 
   return (
-    <View style={[styles.gestureRoot, { backgroundColor: '#FFFFFF' }]} onLayout={hideSplash}>
+    <View style={[styles.gestureRoot, { backgroundColor: '#FFFFFF' }]}>
       <AuthProvider>
         <ThemeProvider>
           <KeyboardProvider>
@@ -177,7 +167,17 @@ export default function Layout() {
 
 function ThemeSyncWrapper({ playUpdate }: { playUpdate: PlayStoreUpdateController }) {
   const { theme, isDark } = useContext(ThemeContext);
-  const getSchoolHeader = useSchoolHeader();
+  const [privacyReady, setPrivacyReady] = useState(false);
+  const onPrivacyReady = useCallback((ready: boolean) => setPrivacyReady(ready), []);
+  const { user, role, authChecked, loading } = useAuth();
+  const userId = user?.userId ?? user?.id;
+  const { refreshReminder } = playUpdate;
+
+  // Run for every login role, including account and portal switches.
+  useEffect(() => {
+    if (authChecked && !loading && userId) void refreshReminder();
+  }, [authChecked, loading, userId, role, refreshReminder]);
+
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
 
@@ -199,6 +199,9 @@ function ThemeSyncWrapper({ playUpdate }: { playUpdate: PlayStoreUpdateControlle
 
   const isWeb = Platform.OS === 'web';
   const isMobileWeb = isWeb && width < WEB_DESKTOP_RIBBON_MIN_WIDTH;
+  const pathname = usePathname();
+  const campus = pathname === '/admin/dashboard' || pathname === '/accounts/dashboard';
+  const entrance = pathname === '/welcome' || pathname === '/login';
   const usesMobileRibbon = !isWeb || isMobileWeb;
 
   // The Android-style ribbon is absolutely positioned, so its content needs
@@ -214,18 +217,22 @@ function ThemeSyncWrapper({ playUpdate }: { playUpdate: PlayStoreUpdateControlle
           { backgroundColor: theme.colors.background },
         ]}
       >
-        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <StatusBar style={entrance || isDark ? 'light' : 'dark'} />
         <View style={styles.appFrame}>
-          {isWeb && !isMobileWeb ? <SchoolRibbon /> : null}
+          {!campus && !entrance && isWeb && !isMobileWeb ? <SchoolRibbon /> : null}
           <View
             style={[
               styles.stackShell,
-              usesMobileRibbon && { paddingTop: stackTopInset },
+              !entrance && usesMobileRibbon && { paddingTop: campus ? insets.top : stackTopInset },
               { backgroundColor: theme.colors.background },
             ]}
           >
-            <AppUpdateBanner update={playUpdate} />
+            {/* Keep the shared update reminder above every role's navigator. */}
+            <View style={styles.updateBannerHost}>
+              <AppUpdateBanner update={playUpdate} />
+            </View>
             <AuthGate>
+              <WelcomeTransitionProvider>
               <Stack
                 screenOptions={{
                   headerShown: false,
@@ -233,6 +240,18 @@ function ThemeSyncWrapper({ playUpdate }: { playUpdate: PlayStoreUpdateControlle
                   contentStyle: { backgroundColor: theme.colors.background },
                 }}
               >
+                <Stack.Screen
+                  name="login"
+                  options={({ navigation, route }) =>
+                    welcomeBehindLogin(navigation.getState().routes, route.key)
+                      ? {
+                          animation: 'none',
+                          presentation: 'transparentModal',
+                          contentStyle: { backgroundColor: 'transparent' },
+                        }
+                      : {}
+                  }
+                />
                 <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
                 <Stack.Screen name="driver" options={{ headerShown: false }} />
                 <Stack.Screen name="admin" options={{ headerShown: false }} />
@@ -241,11 +260,13 @@ function ThemeSyncWrapper({ playUpdate }: { playUpdate: PlayStoreUpdateControlle
                 <Stack.Screen name="library" options={{ headerShown: false }} />
                 <Stack.Screen name="Screen" options={{ headerShown: false }} />
                 <Stack.Screen name="notifications" options={{ headerShown: false }} />
+                <Stack.Screen name="my-attendance" options={{ headerShown: false }} />
                 <Stack.Screen name="updates" options={{ headerShown: false }} />
               </Stack>
+              </WelcomeTransitionProvider>
             </AuthGate>
           </View>
-          {usesMobileRibbon ? <SchoolRibbon /> : null}
+          {!campus && !entrance && usesMobileRibbon ? <SchoolRibbon /> : null}
         </View>
         {/* Auth guard and hooks run AFTER the Stack navigator has mounted */}
         <NavigationReady />
@@ -256,12 +277,11 @@ function ThemeSyncWrapper({ playUpdate }: { playUpdate: PlayStoreUpdateControlle
         <TourOverlayHost />
 
         <Toast config={toastConfig} />
-        {/* Global Animated Splash Screen Overlay removed - now native AnimatedSplash handles this */}
-
         {/* Fingerprint lock — last child so it covers every screen, toast, and
             overlay above. Renders nothing on web/Tauri or for accounts that
             have not opted in. */}
-        <FingerprintLockGate />
+        <StartupSplashHandoff privacyReady={privacyReady} />
+        <FingerprintLockGate onReadyChange={onPrivacyReady} />
       </GestureHandlerRootView>
     </NavThemeProvider>);
 
@@ -273,7 +293,8 @@ const styles = StyleSheet.create({
     flex: 1,
     position: 'relative',
   },
-  stackShell: { flex: 1 },
+  stackShell: { flex: 1, minHeight: 0 },
+  updateBannerHost: { flexShrink: 0, zIndex: 1, elevation: 1 },
 });
 
 /**
@@ -282,6 +303,7 @@ const styles = StyleSheet.create({
  * Renders nothing visually.
  */
 function NavigationReady() {
+  useSchoolRouteFeatureGuard();
   useAdminScreenUsage();
   const { user, authChecked } = useAuth();
   useAuthGuard();

@@ -1,15 +1,18 @@
+import { resetScanners } from '../features/media/scannerLifecycle';
 import type { Session } from '@supabase/supabase-js';
 import { SecureTokenStore } from './secureTokenStore';
 import { supabase } from './supabaseConfig';
 import { AuthSession, ValidatedUser } from '../types/auth';
 import { api, APIError, registerSessionRecoveryCallback } from './apiClient';
+import { sharedApp, acceptsSchool } from '../config/schoolScope';
+import { parseSchoolIMSLoginQr } from '../features/student-login-qr/qrPayload';
 import { SCHOOL_NAME, SCHOOL_ID } from '../constants/school';
 import { normalizeLoginEmail } from '../utils/roleHelpers';
 import * as accountVault from './accountVault';
 import type { VaultAccount } from './accountVault';
 import type { AccessContext, PortalContextsPayload } from '../types/context';
 import { refreshAccessTokenStandalone } from './pushFanout';
-import { staffBiometricService } from './staffBiometricService';
+import { fetchPortalContexts } from './contextService';
 import { clearStaffPortalSession, getStaffPortalSession } from './staffPortalSession';
 
 const TOKEN_SKEW_SECONDS = 60;
@@ -42,7 +45,7 @@ let authStateRevision = 0;
 // NOT enqueued so addAccount can call it directly without self-deadlocking.
 // ─────────────────────────────────────────────────────────────────────────
 let internalSwapDepth = 0;
-function beginInternalSwap(): void { internalSwapDepth += 1; }
+function beginInternalSwap(): void { resetScanners(); internalSwapDepth += 1; }
 function endInternalSwap(): void { internalSwapDepth = Math.max(0, internalSwapDepth - 1); }
 
 /** True while we are performing an internal session swap; checked by useAuth. */
@@ -60,7 +63,7 @@ function shouldForceSignOutOnValidateError(err: unknown): boolean {
   if (!(err instanceof APIError) || err.statusCode !== 403) return false;
   const denied = new Set([
     'ACCOUNT_LOCKED', 'ACCOUNT_NOT_ACTIVE', 'ACCOUNT_NOT_IN_SCHOOL',
-    'SCHOOL_MISMATCH', 'DEVICE_OWNED_BY_ANOTHER_STAFF',
+    'SCHOOL_MISMATCH',
   ]);
   return denied.has((err.code || '').toUpperCase()) || [
     'account_locked', 'account_not_active', 'account_not_in_school',
@@ -116,6 +119,37 @@ async function persistSessionFromRefresh(
     // Vault sync is best-effort — never block session persistence.
   }
   return authSession;
+}
+
+/** Refresh server-owned profile/context URLs without rotating a valid token. */
+async function refreshCachedProfile(prior: AuthSession, revision: number): Promise<AuthSession | null> {
+  let validated: ValidatedUser | null = null;
+  try {
+    validated = await api.post<ValidatedUser>('/auth/validate-school-user', {}, {
+      headers: { Authorization: `Bearer ${prior.supabaseSession.access_token}` }, silent: true,
+    });
+  } catch (error) {
+    if (revision !== authStateRevision) return null;
+    if (shouldForceSignOutOnValidateError(error)) {
+      await AuthService.signOut();
+      return null;
+    }
+    // An offline resume preserves the remembered identity and current tokens.
+  }
+  const latest = await readPersistedAuthSession();
+  if (revision !== authStateRevision || !latest?.validatedUser
+    || latest.validatedUser.userId !== prior.validatedUser.userId
+    || latest.validatedUser.schoolId !== prior.validatedUser.schoolId
+    || latest.validatedUser.portalContexts?.activeContextId !== prior.validatedUser.portalContexts?.activeContextId) return null;
+  if (!validated || !validatedUserMatchesLiveSession(latest.supabaseSession, validated)
+    || !acceptsSchool(validated.schoolId, SCHOOL_ID) || Number(validated.schoolId) !== Number(prior.validatedUser.schoolId)) return latest;
+  // A completed local upload/removal can be newer than this response. Preserve
+  // that change, and never write an earlier access/refresh token back to disk.
+  if (latest.validatedUser.photoUrl !== prior.validatedUser.photoUrl) validated = { ...validated, photoUrl: latest.validatedUser.photoUrl };
+  if (JSON.stringify(latest.validatedUser.portalContexts) !== JSON.stringify(prior.validatedUser.portalContexts)) {
+    validated = { ...validated, portalContexts: latest.validatedUser.portalContexts };
+  }
+  return persistSessionFromRefresh(latest.supabaseSession, validated);
 }
 
 /**
@@ -180,7 +214,7 @@ async function recoverSessionWithSavedQr(
       type?: 'magiclink' | 'email';
     }>(
       '/auth/qr/resolve',
-      { qrPayload: credential.qrPayload },
+      qrRequest(credential.qrPayload),
       {
         silent: true,
         timeoutMs: 20000,
@@ -354,6 +388,29 @@ async function establishQrSupabaseSession(exchange: {
   return null;
 }
 
+// A QR identifies the school to contact. Only the subsequent authenticated
+// membership check can activate a school.
+function qrRequest(qrPayload: string) {
+  return sharedApp ? { qrPayload, school_id: parseSchoolIMSLoginQr(qrPayload).schoolId } : { qrPayload };
+}
+function matchesQrSchool(user: ValidatedUser, credential?: RecoveryCredential) {
+  return !sharedApp || !credential || !('qrPayload' in credential)
+    || parseSchoolIMSLoginQr(credential.qrPayload).schoolId === Number(user.schoolId);
+}
+
+// Pass only the new session's token. The previous account's active portal
+// would make the server reject an otherwise valid staff login.
+function validateNewLogin(session: Session, requestId?: string): Promise<ValidatedUser> {
+  return api.post<ValidatedUser>('/auth/validate-school-user', {}, {
+    headers: {
+      Authorization: `Bearer ${session.access_token}`,
+      ...(requestId ? { 'X-Request-Id': requestId } : {}),
+    },
+    omitAuth: true,
+    silent: true,
+  });
+}
+
 /**
  * Validate + vault a newly authenticated Supabase session without making it
  * the live account when another account is already active.
@@ -364,17 +421,13 @@ async function completeAdditiveVaultLogin(
   recovery?: { email: string; password: string } | { qrPayload: string }
 ): Promise<{ session?: AuthSession; error?: string }> {
   try {
-    const validatedUser = await api.post<ValidatedUser>('/auth/validate-school-user', {}, {
-      headers: { Authorization: `Bearer ${supabaseSession.access_token}` },
-      silent: true,
-    });
-
-    if (!validatedUser) {
+    const validatedUser = await validateNewLogin(supabaseSession);
+    if (!validatedUserMatchesLiveSession(supabaseSession, validatedUser)) {
       if (previousActiveUserId) await doSwitchAccount(previousActiveUserId);
       return { error: 'Verification failed. Your session could not be validated.' };
     }
 
-    if (Number(validatedUser.schoolId) !== Number(SCHOOL_ID)) {
+    if (!acceptsSchool(validatedUser.schoolId, SCHOOL_ID) || !matchesQrSchool(validatedUser, recovery)) {
       if (previousActiveUserId) await doSwitchAccount(previousActiveUserId);
       return { error: `This account does not belong to ${SCHOOL_NAME}.\nContact your school administrator.` };
     }
@@ -573,7 +626,10 @@ async function readPersistedAuthSession(): Promise<AuthSession | null> {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as AuthSession;
-    return parsed?.validatedUser && parsed?.supabaseSession ? parsed : null;
+    if (!parsed?.validatedUser || !parsed.supabaseSession) return null;
+    if (!acceptsSchool(parsed.validatedUser.schoolId, SCHOOL_ID)) return null;
+    if (sharedApp && !validatedUserMatchesLiveSession(parsed.supabaseSession, parsed.validatedUser)) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -693,27 +749,13 @@ async function doSwitchAccount(
   userId: string
 ): Promise<{ session?: AuthSession; error?: string }> {
   clearStaffPortalSession();
-  const [accounts, reg, previousActiveId, live] = await Promise.all([
+  const [accounts, previousActiveId, live] = await Promise.all([
     accountVault.listAccounts(),
-    staffBiometricService.getStoredRegistration(),
     accountVault.getActiveAccountId(),
     supabase.auth.getSession(),
   ]);
   const target = accounts.find((a) => a.userId === userId);
   if (!target) return { error: 'Account not found in vault' };
-
-  // Guard: If device is registered to another staff person, block switching into this staff account
-  if (
-    (reg.status === 'pending' || reg.status === 'approved') &&
-    reg.personId &&
-    target.validatedUser.personId &&
-    reg.personId !== target.validatedUser.personId &&
-    target.validatedUser.has_staff_profile
-  ) {
-    return {
-      error: 'This device is registered to another staff member. Multi-staff account switching is not permitted on registered devices.'
-    };
-  }
 
   const previousActive =
     previousActiveId && previousActiveId !== userId
@@ -829,7 +871,8 @@ async function finalizeSwitchedSession(
     !validatedUser ||
     liveSession.user?.id !== target.userId ||
     validatedUser.userId !== target.userId ||
-    validatedUser.schoolId !== SCHOOL_ID
+    !acceptsSchool(validatedUser.schoolId, SCHOOL_ID) ||
+    (sharedApp && Number(validatedUser.schoolId) !== Number(target.validatedUser.schoolId))
   ) {
     await restorePreviousLiveSession(previousActive, previousLiveSession);
     return { error: 'This saved account is no longer authorized. Sign in again.' };
@@ -859,41 +902,24 @@ type RecoveryCredential =
   | { email: string; password: string }
   | { qrPayload: string };
 
-/** Shared post-auth pipeline. Supabase issues the session; SchoolIMS validates
- * its tenant, account status, role, profile, and device ownership. */
+/** SchoolIMS validates the Supabase session and school membership.
+ * Phone registration applies only to self-attendance. */
 async function finalizeSupabaseSignIn(
   supabaseSession: Session,
   userId: string,
   recoveryCredential?: RecoveryCredential,
-  options?: { requestId?: string; omitAuth?: boolean },
+  requestId?: string,
 ): Promise<{ session?: AuthSession; error?: string; code?: string }> {
   try {
-    const validatedUser = await api.post<ValidatedUser>('/auth/validate-school-user', {}, {
-      headers: {
-        Authorization: `Bearer ${supabaseSession.access_token}`,
-        ...(options?.requestId ? { 'X-Request-Id': options.requestId } : {}),
-      },
-      silent: true,
-      omitAuth: options?.omitAuth === true,
-    });
+    const validatedUser = await validateNewLogin(supabaseSession, requestId);
     if (!validatedUser) throw new Error('Verification failed. Your session could not be validated.');
     if (validatedUser.userId !== userId) throw new Error('Session identity verification failed.');
-    if (Number(validatedUser.schoolId) !== Number(SCHOOL_ID)) {
+    if (!acceptsSchool(validatedUser.schoolId, SCHOOL_ID) || !matchesQrSchool(validatedUser, recoveryCredential)) {
       await AuthService.signOut();
       return {
         error: `This account does not belong to ${SCHOOL_NAME}.\nContact your school administrator.`,
         code: 'QR_SCHOOL_MISMATCH',
       };
-    }
-
-    const reg = await staffBiometricService.getStoredRegistration();
-    if (
-      (reg.status === 'pending' || reg.status === 'approved') &&
-      reg.personId && validatedUser.personId && reg.personId !== validatedUser.personId &&
-      validatedUser.has_staff_profile
-    ) {
-      await AuthService.signOut();
-      return { error: 'This device is registered to another staff member. Multi-staff sharing on a registered mobile installation is not permitted.' };
     }
 
     const authSession: AuthSession = {
@@ -1001,9 +1027,27 @@ export const AuthService = {
     }
     if (!parsed?.validatedUser) return null;
 
+    // Reload server-derived contexts: guardian child photos are distinct from
+    // the account owner's photo and must never be patched by URL coincidence.
+    let portalContexts: PortalContextsPayload | undefined;
+    try {
+      portalContexts = await fetchPortalContexts();
+    } catch {
+      // The photo write already succeeded; a transient context fetch can retry
+      // on the next refresh without discarding the successful upload.
+    }
+    // Context fetching can overlap a token refresh, sign-out, or account switch.
+    // Re-read instead of writing the earlier session and its stale tokens back.
+    const latestRaw = await getSecureItem(STORAGE_KEY);
+    if (!latestRaw) return null;
+    let latest: AuthSession;
+    try { latest = JSON.parse(latestRaw) as AuthSession; } catch { return null; }
+    if (!latest?.validatedUser || latest.validatedUser.userId !== parsed.validatedUser.userId
+      || latest.validatedUser.schoolId !== parsed.validatedUser.schoolId
+      || latest.validatedUser.portalContexts?.activeContextId !== parsed.validatedUser.portalContexts?.activeContextId) return null;
     const updated: AuthSession = {
-      ...parsed,
-      validatedUser: { ...parsed.validatedUser, photoUrl },
+      ...latest,
+      validatedUser: { ...latest.validatedUser, photoUrl, portalContexts: portalContexts ?? latest.validatedUser.portalContexts },
     };
 
     await setSecureItem(STORAGE_KEY, JSON.stringify(updated));
@@ -1088,7 +1132,7 @@ export const AuthService = {
         type?: 'magiclink' | 'email';
       }>(
         '/auth/qr/resolve',
-        { qrPayload },
+        qrRequest(qrPayload),
         {
           silent: true,
           timeoutMs: 20000,
@@ -1103,10 +1147,7 @@ export const AuthService = {
           code: 'QR_SESSION_CREATE_FAILED',
         };
       }
-      const result = await finalizeSupabaseSignIn(established.session, established.userId, { qrPayload }, {
-        requestId,
-        omitAuth: true,
-      });
+      const result = await finalizeSupabaseSignIn(established.session, established.userId, { qrPayload }, requestId);
       return result.session
         ? result
         : {
@@ -1184,7 +1225,7 @@ export const AuthService = {
           type?: 'magiclink' | 'email';
         }>(
           '/auth/qr/resolve',
-          { qrPayload },
+          qrRequest(qrPayload),
           { silent: true, timeoutMs: 20000, omitAuth: true, headers: { 'X-Request-Id': createQrLoginRequestId() } },
         );
         const established = await establishQrSupabaseSession(exchange);
@@ -1219,6 +1260,7 @@ export const AuthService = {
     enqueueSwap(() => doSwitchAccount(userId)),
 
   signOut: async (): Promise<void> => {
+    resetScanners();
     authStateRevision += 1;
     clearStaffPortalSession();
     // 1. Remove from SecureStore
@@ -1232,9 +1274,8 @@ export const AuthService = {
     const session = await readPersistedAuthSession();
     if (!session) return null;
     // Restore the locally validated app identity immediately, even when its
-    // short-lived access token is stale. AuthProvider explicitly awaits live
-    // client hydration during boot; this local read never starts a second,
-    // unobserved recovery job.
+    // short-lived access token is stale. AuthProvider repairs the live client
+    // in the background; this local read never starts a second recovery job.
     return session;
   },
 
@@ -1273,7 +1314,8 @@ export const AuthService = {
     ) {
       return null;
     }
-    return persistSessionFromRefresh(refreshed, prior.validatedUser);
+    const remembered = await persistSessionFromRefresh(refreshed, prior.validatedUser);
+    return refreshSessionInFlight ? remembered : refreshCachedProfile(remembered, revision);
   },
 
   refreshSession: async (options?: { force?: boolean }): Promise<AuthSession | null> => {
@@ -1289,7 +1331,7 @@ export const AuthService = {
         const restored = await AuthService.restorePersistedSession();
         if (restored?.supabaseSession.expires_at &&
             restored.supabaseSession.expires_at > Math.floor(Date.now() / 1000) + TOKEN_SKEW_SECONDS) {
-          return restored;
+          return refreshCachedProfile(restored, revision);
         }
       }
 
@@ -1381,7 +1423,7 @@ export const AuthService = {
         return null;
       }
 
-      if (Number(validatedUser.schoolId) !== Number(SCHOOL_ID)) {
+      if (!acceptsSchool(validatedUser.schoolId, SCHOOL_ID) || (prior && Number(validatedUser.schoolId) !== Number(prior.validatedUser.schoolId))) {
         console.log('[AUTH_OUT]', 'school_mismatch', new Date().toISOString());
         await AuthService.signOut();
         return null;

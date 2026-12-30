@@ -3,7 +3,7 @@ import React from 'react';
 import { Text, TouchableOpacity } from 'react-native';
 import AccountsMarksExportScreen from '../../app/accounts/marks';
 import { AccountsMarksService } from '../services/accountsMarksService';
-import { printAssessmentMarks } from '../utils/assessmentMarksPrint';
+import { downloadSpecialMarksPdf, printAssessmentMarks } from '../utils/assessmentMarksPrint';
 const { create, act } = require('react-test-renderer');
 
 jest.mock('../features/app-tour', () => {
@@ -16,7 +16,9 @@ jest.mock('../components/AdminHeader', () => ({ __esModule: true, default: () =>
 jest.mock('../components/HtmlPreview', () => ({ __esModule: true, default: 'HtmlPreview' }));
 jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Icon' }));
 jest.mock('../utils/crossPlatformAlert', () => ({ alertCompat: jest.fn() }));
-jest.mock('../utils/assessmentMarksPrint', () => ({ printAssessmentMarks: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('../utils/assessmentMarksPrint', () => ({
+  printAssessmentMarks: jest.fn().mockResolvedValue(undefined), downloadSpecialMarksPdf: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock('../services/accountsMarksService', () => ({ AccountsMarksService: { getContext: jest.fn(), getPrintDocument: jest.fn(), exportSchoolMarks: jest.fn().mockResolvedValue(undefined) } }));
 
 let tree: any;
@@ -68,6 +70,7 @@ it('uses dropdown filters for print and Excel and clears dependent filters when 
       { id: 'fa1', name: 'FA-1', exam_type: 'fa_results', academic_year_id: 'year', academic_year: '2026–27', class_ids: ['class-1', 'class-10', 'class-2'] },
       { id: 'fa2', name: 'FA-2', exam_type: 'fa_results', academic_year_id: 'year', academic_year: '2026–27', class_ids: ['class-10'] },
       { id: 'weekend', name: 'W-4', exam_type: 'weekend', academic_year_id: 'year', academic_year: '2026–27', class_ids: ['class-1'] },
+      { id: 'special', name: 'Scholarship Test', exam_type: 'special', academic_year_id: 'year', academic_year: '2026–27', class_ids: ['class-2'] },
     ],
     class_sections: ['1', '10', '2'].map(name => ({ id: `cs-${name}`, academic_year_id: 'year', class_id: `class-${name}`, class_name: name, section_id: name === '10' ? 'section-b' : 'section-a', section_name: name === '10' ? 'B' : 'A' })),
     ranking_method: 'competition',
@@ -96,6 +99,60 @@ it('uses dropdown filters for print and Excel and clears dependent filters when 
   expect(tree.root.findAllByType(TouchableOpacity).some((node: any) => node.props.accessibilityLabel === 'Printed marks: Original marks')).toBe(true);
   await selectOption('Exam', 'W-4 · 2026–27');
   expect(button('Preview & print marks list')).toBeUndefined();
+  expect(button('Download PDF')).toBeUndefined();
   expect(tree.root.findAllByType(TouchableOpacity).some((node: any) => node.props.accessibilityLabel?.startsWith('Printed marks: '))).toBe(false);
   expect(button('Download all classes & sections')).toBeDefined();
+  await selectOption('Exam', 'Scholarship Test · 2026–27');
+  expect(textOf(tree.root)).toContain('total percentage, total GPA, verdict');
+  await act(async () => { button('Download all classes & sections').props.onPress(); });
+  expect(AccountsMarksService.exportSchoolMarks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: 'special', exam_type: 'special' }),
+    { classId: undefined, sectionId: undefined, resultStatus: 'all' },
+  );
+  await selectOption('Class', '2');
+  await selectOption('Section', 'A');
+  await selectOption('Result status', 'Pass');
+  (AccountsMarksService.getPrintDocument as jest.Mock).mockResolvedValueOnce({ html: '<html>Special report</html>', pdf_orientation: 'portrait' });
+  await act(async () => { await button('Download PDF').props.onPress(); });
+  expect(AccountsMarksService.getPrintDocument).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: 'special' }),
+    { classId: 'class-2', sectionId: 'section-a', resultStatus: 'pass', pdfOrder: 'roll_number', pdfLayout: 'by_section' },
+  );
+  expect(downloadSpecialMarksPdf).toHaveBeenCalledWith('<html>Special report</html>', 'Scholarship-Test-marks.pdf', 'portrait');
+});
+
+it('combines the Special Exam PDF options independently and keeps valid section and result filters', async () => {
+  (AccountsMarksService.getContext as jest.Mock).mockResolvedValue({
+    exams: [{ id: 'special', name: 'Special Test', exam_type: 'special', academic_year_id: 'year', academic_year: '2026–27',
+      class_ids: ['class-8'], class_section_ids: ['cs-a', 'cs-b'] }],
+    class_sections: ['A', 'B', 'C'].map(name => ({ id: `cs-${name.toLowerCase()}`, academic_year_id: 'year',
+      class_id: 'class-8', class_name: '8', section_id: `sec-${name.toLowerCase()}`, section_name: name })),
+    ranking_method: 'competition',
+  });
+  await act(async () => { tree = create(<AccountsMarksExportScreen />); });
+  const exportPdf = async (pdfOrder: string, pdfLayout: string, sectionId?: string) => {
+    await act(async () => { await button('Download PDF').props.onPress(); });
+    expect(AccountsMarksService.getPrintDocument).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'special' }), {
+      classId: 'class-8', sectionId, resultStatus: 'pass', pdfOrder, pdfLayout,
+    });
+  };
+  await act(async () => { tree.root.findAllByType(TouchableOpacity).find((node: any) => node.props.accessibilityLabel === 'Section: All sections').props.onPress(); });
+  expect(tree.root.findAllByType(TouchableOpacity).filter((node: any) => node.props.accessibilityRole === 'radio').map(textOf)).toEqual(['All sections', 'A', 'B']);
+  await act(async () => { button('A').props.onPress(); });
+  await selectOption('Class', '8');
+  await selectOption('Result status', 'Pass');
+  await selectOption('PDF order', 'Rank (ascending)');
+  await exportPdf('rank_asc', 'by_section', 'sec-a');
+  await selectOption('Section', 'All sections');
+  await selectOption('PDF layout', 'Combined by class');
+  await exportPdf('rank_asc', 'combined');
+  expect(downloadSpecialMarksPdf).toHaveBeenLastCalledWith(expect.any(String), 'Special-Test-marks-combined-rank-order.pdf', undefined);
+  await selectOption('PDF order', 'Roll number');
+  await exportPdf('roll_number', 'combined');
+  await act(async () => { button('Download filtered marks').props.onPress(); });
+  expect(AccountsMarksService.exportSchoolMarks).toHaveBeenLastCalledWith(expect.anything(), { classId: 'class-8', sectionId: undefined, resultStatus: 'pass' });
+  await act(async () => { button('Reset filters').props.onPress(); });
+  const labels = tree.root.findAllByType(TouchableOpacity).map((node: any) => node.props.accessibilityLabel);
+  expect(labels).toContain('PDF order: Roll number');
+  expect(labels).toContain('PDF layout: Section by section');
 });

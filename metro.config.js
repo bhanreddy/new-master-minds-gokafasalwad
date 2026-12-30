@@ -2,6 +2,15 @@ const { getDefaultConfig } = require('expo/metro-config');
 const path = require('path');
 
 const config = getDefaultConfig(__dirname);
+// Expo inlines public variables during transformation. A cached module from a
+// different school build can otherwise keep the previous school ID or API URL.
+const publicEnv = Object.keys(process.env)
+    .filter(key => key.startsWith('EXPO_PUBLIC_'))
+    .sort()
+    .map(key => [key, process.env[key]]);
+const environmentKey = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(publicEnv)).digest('hex');
+config.cacheVersion = `${config.cacheVersion || ''}:${environmentKey}`;
 
 // Block macOS resource fork files (._*) from being bundled
 if (config.resolver.blockList) {
@@ -13,6 +22,9 @@ if (config.resolver.blockList) {
 } else {
   config.resolver.blockList = [/\._[^/]+$/];
 }
+
+// Exclude CMake downloads and build intermediates from Metro's module map.
+config.resolver.blockList.push(/[/\\]sic-local-speech[/\\]android[/\\]\.cxx[/\\]/);
 
 // Enable inline requires for smaller and faster JS bundle
 config.transformer = {

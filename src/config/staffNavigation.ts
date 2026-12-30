@@ -4,7 +4,7 @@ export interface StaffDestination {
   title: string;
   subtitle: string;
   route: string;
-  icon: 'checkbox-outline' | 'book-outline' | 'calendar-outline' | 'school-outline' | 'cloud-upload-outline' | 'eye-outline' | 'id-card-outline' | 'sparkles-outline' | 'list-outline' | 'scan-outline' | 'checkmark-circle-outline' | 'key-outline' | 'document-text-outline' | 'chatbubbles-outline' | 'megaphone-outline' | 'notifications-outline' | 'images-outline' | 'sunny-outline' | 'people-outline' | 'flag-outline' | 'cash-outline' | 'time-outline' | 'leaf-outline' | 'wallet-outline' | 'person-outline';
+  icon: 'checkbox-outline' | 'book-outline' | 'calendar-outline' | 'school-outline' | 'cloud-upload-outline' | 'eye-outline' | 'id-card-outline' | 'sparkles-outline' | 'list-outline' | 'scan-outline' | 'checkmark-circle-outline' | 'key-outline' | 'document-text-outline' | 'chatbubbles-outline' | 'megaphone-outline' | 'notifications-outline' | 'images-outline' | 'sunny-outline' | 'people-outline' | 'flag-outline' | 'cash-outline' | 'time-outline' | 'leaf-outline' | 'wallet-outline' | 'person-outline' | 'stats-chart-outline';
   group: 'Teaching' | 'Communication' | 'School operations' | 'My employment';
   quick?: boolean;
 }
@@ -14,7 +14,10 @@ export const STAFF_DESTINATIONS: readonly StaffDestination[] = [
   { key: 'diary', title: 'Diary', subtitle: 'Share homework', route: '/staff/diary', icon: 'book-outline', group: 'Teaching', quick: true },
   { key: 'timetable', title: 'Timetable', subtitle: 'Your class schedule', route: '/staff/timetable', icon: 'calendar-outline', group: 'Teaching', quick: true },
   { key: 'results', title: 'Results', subtitle: 'Enter and review marks', route: '/staff/results', icon: 'school-outline', group: 'Teaching', quick: true },
-  { key: 'academic', title: 'Academic Today', subtitle: 'Today’s teaching plan', route: '/staff/academic-today', icon: 'book-outline', group: 'Teaching' },
+  { key: 'marksAnalysis', title: 'Marks Analysis', subtitle: 'Compare subject marks and student progress', route: '/staff/marks-analysis', icon: 'stats-chart-outline', group: 'Teaching' },
+  { key: 'academic', title: 'Academics Workspace', subtitle: 'Curriculum, plan and progress', route: '/staff/academics', icon: 'book-outline', group: 'Teaching' },
+  { key: 'paperTemplates', title: 'Paper Templates', subtitle: 'Submit a question paper scope and format', route: '/staff/paper-templates', icon: 'document-text-outline', group: 'Teaching' },
+  { key: 'questionBank', title: 'Question Bank', subtitle: 'Select assigned questions and figures', route: '/learning/question-bank', icon: 'document-text-outline', group: 'Teaching' },
   { key: 'lms', title: 'LMS', subtitle: 'Share learning resources', route: '/staff/lms-upload', icon: 'cloud-upload-outline', group: 'Teaching', quick: true },
   { key: 'anecdotes', title: 'Observations', subtitle: 'Record student observations', route: '/staff/anecdotes', icon: 'eye-outline', group: 'Teaching', quick: true },
   { key: 'portfolio', title: 'Student Portfolio', subtitle: 'View student profiles', route: '/staff/student-portfolio', icon: 'id-card-outline', group: 'Teaching', quick: true },
@@ -34,7 +37,7 @@ export const STAFF_DESTINATIONS: readonly StaffDestination[] = [
   { key: 'admissions', title: 'Admissions', subtitle: 'Manage enquiries', route: '/staff/admissions', icon: 'people-outline', group: 'School operations' },
   { key: 'complaints', title: 'Complaints', subtitle: 'Review student issues', route: '/staff/complaints', icon: 'flag-outline', group: 'School operations' },
   { key: 'fineRequest', title: 'Fine Request', subtitle: 'Request a fine', route: '/staff/fine-request', icon: 'cash-outline', group: 'School operations' },
-  { key: 'attendance', title: 'My Attendance', subtitle: 'Check-in and history', route: '/staff/attendance', icon: 'time-outline', group: 'My employment' },
+  { key: 'attendance', title: 'My Attendance', subtitle: 'Check-in and history', route: '/my-attendance', icon: 'time-outline', group: 'My employment' },
   { key: 'leaves', title: 'Leave', subtitle: 'Apply and track requests', route: '/staff/leaves', icon: 'leaf-outline', group: 'My employment', quick: true },
   { key: 'payslips', title: 'Payslips', subtitle: 'Salary documents', route: '/staff/payslip', icon: 'wallet-outline', group: 'My employment' },
   { key: 'profile', title: 'My Profile', subtitle: 'Staff details', route: '/staff/profile', icon: 'person-outline', group: 'My employment' },

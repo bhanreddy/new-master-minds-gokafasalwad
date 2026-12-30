@@ -1,7 +1,8 @@
+import SelfAttendanceEntry from '../../src/components/attendance/SelfAttendanceEntry';
 import { AppTourQuickAction, TourTarget, TourScrollView } from '@/src/features/app-tour';
 import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, StatusBar, RefreshControl,
+  View, Text, ScrollView, StatusBar, RefreshControl,
   Pressable, Platform, useWindowDimensions,
   TextInput,
 } from 'react-native';
@@ -16,10 +17,12 @@ import Animated, {
   Easing,
   type SharedValue,
 } from 'react-native-reanimated';
-import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from '@/src/utils/haptics';
-import AdminHeader from '../../src/components/AdminHeader';
-import DashboardMenuOverlay from '../../src/components/DashboardMenuOverlay';
+import CampusHeader from '../../src/components/accounts/campus/CampusHeader';
+import CampusPanel from '../../src/components/accounts/campus/CampusPanel';
+import { campusColors } from '../../src/components/accounts/campus/model';
+import { useCampusDues } from '../../src/components/accounts/campus/useCampusDues';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../src/hooks/useAuth';
 import { usePermissions } from '../../src/hooks/usePermissions';
@@ -31,12 +34,13 @@ import { useTheme } from '../../src/hooks/useTheme';
 import { useAccountsWebChrome } from '../../src/contexts/AccountsWebChromeContext';
 import { LineChart } from 'react-native-gifted-charts';
 import PaymentDueBanner from '../../src/components/PaymentDueBanner';
+import { dashboardData } from '../../src/components/admin-dashboard/DashboardInteractions';
+import { accountsCardHover, accountsHoverBar, accountsHoverChip } from '../../src/components/accounts/AccountsHoverStyles';
 import AccountsHero from '../../src/components/accounts-hero/AccountsHero';
 import { ACCOUNTS_STAT_KEYS, normalizeAccountsDashboardConfig } from '../../src/utils/constants';
-import { DASHBOARD_SIDEBAR_EXPANDED } from '../../src/components/DashboardWebSidebar';
 import { schoolStoriesService, type SchoolStoryAuthor } from '../../src/services/schoolStoriesService';
 import { schoolHeroSlidesService, type HeroSlideItem } from '../../src/services/schoolHeroSlidesService';
-import { clayTokens, getDashboardTokens, type DashboardTokens } from '../../src/styles/clayTokens';
+import { getDashboardTokens, type DashboardTokens } from '../../src/styles/clayTokens';
 import { Springs } from '../../src/utils/motion';
 import { SCHOOL_CONFIG, schoolColorWithAlpha } from '../../src/constants/schoolConfig';
 import { usePopupUnreadCount } from '../../src/features/popups/popupUnreadStore';
@@ -52,39 +56,27 @@ type IonIcon = keyof typeof Ionicons.glyphMap;
 
 const GROUP_THEME: Record<
   ActionGroupId,
-  { chipLabel: string; sectionLabel: string; icon: IonIcon; color: string; soft: string; border: string }
+  { chipLabel: string; sectionLabel: string; icon: IonIcon }
 > = {
   collections: {
     chipLabel: 'Fees',
     sectionLabel: 'Fees & payments',
     icon: 'cash-outline',
-    color: '#2563EB',
-    soft: 'rgba(37, 99, 235, 0.16)',
-    border: 'rgba(37, 99, 235, 0.32)',
   },
   control: {
     chipLabel: 'Checks',
     sectionLabel: 'Dues & adjustments',
     icon: 'shield-checkmark-outline',
-    color: '#EA580C',
-    soft: 'rgba(234, 88, 12, 0.16)',
-    border: 'rgba(234, 88, 12, 0.32)',
   },
   people: {
     chipLabel: 'People',
     sectionLabel: 'Staff & students',
     icon: 'people-outline',
-    color: '#7C3AED',
-    soft: 'rgba(124, 58, 237, 0.16)',
-    border: 'rgba(124, 58, 237, 0.32)',
   },
   academic: {
     chipLabel: 'School',
     sectionLabel: 'Exams & certificates',
     icon: 'school-outline',
-    color: '#0891B2',
-    soft: 'rgba(8, 145, 178, 0.16)',
-    border: 'rgba(8, 145, 178, 0.32)',
   },
 };
 
@@ -92,77 +84,37 @@ const ACTION_GROUPS: { id: ActionGroupId; label: string }[] = (
   Object.entries(GROUP_THEME) as [ActionGroupId, typeof GROUP_THEME[ActionGroupId]][]
 ).map(([id, theme]) => ({ id, label: theme.chipLabel }));
 
-/** Per-tool jewel hues — each desk tile gets its own colour identity. */
-const ACTION_TILE_PALETTE: Record<string, { color: string }> = {
-  collect: { color: '#2563EB' },
-  today_collection: { color: '#059669' },
-  receipts: { color: '#7C3AED' },
-  defaulters: { color: '#DC2626' },
-  fee_due_slips: { color: '#EA580C' },
-  transport_fees: { color: '#0284C7' },
-  invoices: { color: '#4F46E5' },
-  payroll: { color: '#DB2777' },
-  leaves: { color: '#EA580C' },
-  student: { color: '#0D9488' },
-  exams: { color: '#4F46E5' },
-  fines: { color: '#D97706' },
-  expenses: { color: '#E11D48' },
-  users_clients: { color: '#9333EA' },
-  student_login_qr: { color: '#7C3AED' },
-  role_login_qr: { color: '#0F766E' },
-  staff: { color: '#C026D3' },
-  hostel_students: { color: '#DB2777' },
-  marks_export: { color: '#0891B2' },
-  certificates: { color: '#0F766E' },
-};
-
 const SPOTLIGHT_IDS = ['collect', 'today_collection', 'receipts', 'defaulters'] as const;
 
 const QUICK_JUMP_IDS = ['collect', 'today_collection', 'receipts', 'fee_due_slips'] as const;
 
-type ClayTileName = keyof typeof clayTokens.colors.tiles;
-
-/** Jewel clay fills + short category tags — same language as staff MenuCard. */
-const ACTION_CLAY: Record<string, { tile: ClayTileName; category: string }> = {
-  collect: { tile: 'sapphire', category: 'PAY' },
-  today_collection: { tile: 'forest', category: 'TODAY' },
-  fee_due_slips: { tile: 'copper', category: 'NOTICES' },
-  receipts: { tile: 'plum', category: 'HISTORY' },
-  fines: { tile: 'ochre', category: 'FINANCE' },
-  users_clients: { tile: 'plum', category: 'DIRECTORY' },
-  student_login_qr: { tile: 'navy', category: 'ACCESS' },
-  role_login_qr: { tile: 'teal', category: 'ACCESS' },
-  expenses: { tile: 'burgundy', category: 'SPEND' },
-  payroll: { tile: 'rosewood', category: 'PAY' },
-  staff: { tile: 'rosewood', category: 'ENROL' },
-  student: { tile: 'teal', category: 'ENROL' },
-  defaulters: { tile: 'burgundy', category: 'DUES' },
-  transport_fees: { tile: 'teal', category: 'BUS' },
-  hostel_students: { tile: 'bronze', category: 'HOSTEL' },
-  invoices: { tile: 'indigo', category: 'BILLS' },
-  exams: { tile: 'sapphire', category: 'EXAMS' },
-  marks_export: { tile: 'teal', category: 'EXPORT' },
-  certificates: { tile: 'forest', category: 'DOCS' },
+const ACTION_TAGS: Record<string, string> = {
+  collect: 'PAY',
+  today_collection: 'TODAY',
+  fee_due_slips: 'NOTICES',
+  receipts: 'HISTORY',
+  fines: 'FINANCE',
+  users_clients: 'DIRECTORY',
+  student_login_qr: 'ACCESS',
+  role_login_qr: 'ACCESS',
+  expenses: 'SPEND',
+  payroll: 'PAY',
+  staff: 'ENROL',
+  student: 'ENROL',
+  defaulters: 'DUES',
+  transport_fees: 'BUS',
+  hostel_students: 'HOSTEL',
+  invoices: 'BILLS',
+  exams: 'EXAMS',
+  marks_export: 'EXPORT',
+  certificates: 'DOCS',
+  collections: 'FEES',
+  control: 'CHECKS',
+  people: 'PEOPLE',
+  academic: 'SCHOOL',
 };
 
-const GROUP_CLAY_DEFAULT: Record<ActionGroupId, { tile: ClayTileName; category: string }> = {
-  collections: { tile: 'sapphire', category: 'FEES' },
-  control: { tile: 'ochre', category: 'CHECKS' },
-  people: { tile: 'plum', category: 'PEOPLE' },
-  academic: { tile: 'navy', category: 'SCHOOL' },
-};
-
-const REST_GAP = 16;
-
-function resolveActionClay(item: { id: string; group: ActionGroupId }, isDark: boolean) {
-  const mapped = ACTION_CLAY[item.id] ?? GROUP_CLAY_DEFAULT[item.group];
-  const tile = clayTokens.colors.tiles[mapped.tile];
-  return {
-    bg: isDark ? tile.dark : tile.bg,
-    shadowColor: tile.shadow,
-    category: mapped.category,
-  };
-}
+const REST_GAP = 12;
 
 // ─── Format Helpers ───────────────────────────────────────────────────────────
 const formatCurrencyShort = (value: number) => {
@@ -194,21 +146,17 @@ function useDeskCardMotion() {
   const hoverLift = useSharedValue(0);
 
   const cardStyle = useAnimatedStyle(() => {
-    const hoverScale = IS_WEB ? interpolate(hoverLift.value, [0, 1], [1, 1.018]) : 1;
-    const y = IS_WEB ? interpolate(hoverLift.value, [0, 1], [0, -6]) : 0;
+    const hoverScale = IS_WEB ? interpolate(hoverLift.value, [0, 1], [1, 1.006]) : 1;
+    const y = IS_WEB ? interpolate(hoverLift.value, [0, 1], [0, -2]) : 0;
     return { transform: [{ translateY: y }, { scale: pressScale.value * hoverScale }] };
   });
 
   const chevronStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: interpolate(hoverLift.value, [0, 1], [0, 6]) }],
+    transform: [{ translateX: interpolate(hoverLift.value, [0, 1], [0, 2]) }],
   }));
 
   const iconStyle = useAnimatedStyle(() => ({
     transform: [{ scale: interpolate(hoverLift.value, [0, 1], [1, 1.1]) }],
-  }));
-
-  const washStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(hoverLift.value, [0, 1], [0, 1]),
   }));
 
   const onPressIn = useCallback(() => {
@@ -230,7 +178,7 @@ function useDeskCardMotion() {
     hoverLift.value = withTiming(0, { duration: 240, easing: Easing.out(Easing.cubic) });
   }, [hoverLift]);
 
-  return { cardStyle, chevronStyle, iconStyle, washStyle, onPressIn, onPressOut, onHoverIn, onHoverOut };
+  return { cardStyle, chevronStyle, iconStyle, onPressIn, onPressOut, onHoverIn, onHoverOut };
 }
 
 const webCardShadow = (
@@ -243,14 +191,14 @@ const webCardShadow = (
   if (!IS_WEB) return null;
   const rest = {
     cursor: clickable ? 'pointer' : 'auto',
-    transition: 'box-shadow 200ms ease, border-color 180ms ease, background-color 180ms ease, transform 200ms ease',
+    transition: 'transform 120ms ease',
   };
   if (!clickable) return { ...rest, boxShadow: tokens.shadows.cardRestWeb };
   if (pressed) return { ...rest, boxShadow: tokens.shadows.cardPressedWeb };
   if (hovered) {
     return {
       ...rest,
-      boxShadow: `0 22px 44px -12px ${schoolColorWithAlpha(accent, 0.42)}, 0 10px 20px -8px ${schoolColorWithAlpha(accent, 0.28)}, inset 0 1px 0 rgba(255,255,255,0.78)`,
+      boxShadow: `0 4px 14px -7px ${schoolColorWithAlpha(accent, 0.30)}`,
     };
   }
   return { ...rest, boxShadow: tokens.shadows.cardRestWeb };
@@ -261,7 +209,7 @@ function useLayout(shellActive: boolean) {
   const { width: winW } = useWindowDimensions();
   const isWeb = IS_WEB && shellActive;
 
-  const contentW = isWeb ? Math.max(0, winW - DASHBOARD_SIDEBAR_EXPANDED - 56) : winW;
+  const contentW = isWeb ? Math.max(0, winW - 56) : winW;
   const CARD_H_PAD = isWeb ? 0 : 20;
 
   return { isWeb, contentW, CARD_H_PAD, winW };
@@ -315,6 +263,7 @@ const SurfaceCard = ({
   padding?: number;
 }) => (
   <View
+    {...dashboardData({ accountsSweep: tokens.isDark ? 'dark-panel' : 'light-panel' })}
     style={[
       {
         borderRadius: tokens.radii.card,
@@ -329,25 +278,6 @@ const SurfaceCard = ({
       style,
     ]}
   >
-    <LinearGradient
-      colors={tokens.colors.sheen}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 0.6, y: 0.9 }}
-      style={StyleSheet.absoluteFill}
-      pointerEvents="none"
-    />
-    <View
-      pointerEvents="none"
-      style={{
-        position: 'absolute',
-        top: 0,
-        left: 16,
-        right: 16,
-        height: 1.5,
-        backgroundColor: tokens.colors.surfaceBorderHighlight,
-        borderRadius: 1,
-      }}
-    />
     {children}
   </View>
 );
@@ -392,7 +322,7 @@ const SectionHeader = ({
         <Text
           numberOfLines={2}
           style={{
-            fontSize: tokens.typography.sizes.md,
+            fontSize: tokens.typography.sizes.lg,
             fontWeight: tokens.typography.weights.display,
             color: tokens.colors.textPrimary,
             letterSpacing: -0.3,
@@ -428,6 +358,7 @@ const MiniSparkline = ({ values, color, height = 28 }: { values: number[]; color
     <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3, height, marginTop: 10 }}>
       {values.slice(-10).map((v, i) => (
         <View
+          {...accountsHoverBar}
           key={i}
           style={{
             width: barW,
@@ -453,6 +384,7 @@ const ProgressTrack = ({
 }) => (
   <View style={{ height: 5, borderRadius: 99, backgroundColor: track, overflow: 'hidden', marginTop: 10 }}>
     <View
+      {...accountsHoverBar}
       style={{
         width: `${Math.max(0, Math.min(100, value))}%`,
         height: '100%',
@@ -542,7 +474,7 @@ const DashboardStatCard = memo(function DashboardStatCard({
   style?: any;
   router: any;
 }) {
-  const { cardStyle, iconStyle, washStyle, onPressIn, onPressOut, onHoverIn, onHoverOut } = useDeskCardMotion();
+  const { cardStyle, iconStyle, onPressIn, onPressOut, onHoverIn, onHoverOut } = useDeskCardMotion();
 
   const onPress = useCallback(() => {
     if (!card.route) return;
@@ -553,6 +485,7 @@ const DashboardStatCard = memo(function DashboardStatCard({
   return (
     <Animated.View style={[{ minWidth: 0 }, cardStyle, style]}>
       <Pressable
+        {...(card.route ? accountsCardHover : {})}
         onPress={card.route ? onPress : undefined}
         onPressIn={card.route ? onPressIn : undefined}
         onPressOut={card.route ? onPressOut : undefined}
@@ -563,92 +496,32 @@ const DashboardStatCard = memo(function DashboardStatCard({
           {
             borderRadius: tokens.radii.card,
             backgroundColor: tokens.colors.surface,
-            borderWidth: 1.5,
-            borderColor: hovered ? card.accentBorder : schoolColorWithAlpha(card.accentColor, tokens.isDark ? 0.28 : 0.18),
+            borderWidth: 1,
+            borderColor: hovered ? card.accentBorder : tokens.colors.surfaceBorder,
+            flexGrow: 1,
             position: 'relative',
             padding: 18,
-            justifyContent: 'space-between',
             minHeight: 148,
           },
           tokens.shadows.card,
           webCardShadow(card.accentColor, !!hovered, !!pressed, tokens, !!card.route),
         ]}
       >
-        <View
-          pointerEvents="none"
-          style={{
-            ...StyleSheet.absoluteFillObject,
-            borderRadius: tokens.radii.card,
-            overflow: 'hidden',
-          }}
-        >
-          <LinearGradient
-            colors={[card.accentSoft, tokens.colors.sheen[0], tokens.colors.sheen[1]]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <Animated.View style={[StyleSheet.absoluteFill, washStyle]}>
-            <LinearGradient
-              colors={[schoolColorWithAlpha(card.accentColor, tokens.isDark ? 0.32 : 0.22), 'transparent']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={StyleSheet.absoluteFill}
-            />
-          </Animated.View>
-          <View
-            style={{
-              position: 'absolute',
-              right: -24,
-              bottom: -24,
-              width: 96,
-              height: 96,
-              borderRadius: 48,
-              backgroundColor: card.accentColor,
-              opacity: tokens.isDark ? 0.18 : 0.14,
-            }}
-          />
-        </View>
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            left: 0,
-            top: 16,
-            bottom: 16,
-            width: 5,
-            borderRadius: 3,
-            backgroundColor: card.accentColor,
-          }}
-        />
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 16,
-            right: 16,
-            height: 1.5,
-            backgroundColor: tokens.colors.surfaceBorderHighlight,
-            borderRadius: 1,
-          }}
-        />
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', zIndex: 2, paddingLeft: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
           <Animated.View
             style={[
               {
                 width: 42,
                 height: 42,
                 borderRadius: tokens.radii.control,
-                backgroundColor: card.accentColor,
+                backgroundColor: card.accentSoft,
                 alignItems: 'center',
                 justifyContent: 'center',
               },
               iconStyle,
             ]}
           >
-            <FontAwesome5 name={card.icon} size={15} color="#FFFFFF" />
+            <FontAwesome5 name={card.icon} size={17} color={card.accentColor} />
           </Animated.View>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -668,8 +541,9 @@ const DashboardStatCard = memo(function DashboardStatCard({
               </View>
             )}
             <View
+              {...accountsHoverChip}
               style={{
-                backgroundColor: card.accentColor,
+                backgroundColor: tokens.colors.innerPanel,
                 borderRadius: tokens.radii.control,
                 paddingHorizontal: 9,
                 paddingVertical: 4,
@@ -679,7 +553,7 @@ const DashboardStatCard = memo(function DashboardStatCard({
                 style={{
                   fontSize: 11,
                   fontWeight: tokens.typography.weights.display,
-                  color: '#FFFFFF',
+                  color: tokens.colors.textSecondary,
                   letterSpacing: 0.7,
                   textTransform: 'uppercase',
                 }}
@@ -690,7 +564,7 @@ const DashboardStatCard = memo(function DashboardStatCard({
           </View>
         </View>
 
-        <View style={{ marginTop: 14, zIndex: 2, paddingLeft: 8 }}>
+        <View style={{ marginTop: 12 }}>
           <Text
             style={{
               fontSize: tokens.typography.sizes.sm,
@@ -897,18 +771,13 @@ interface QuickActionItem {
 }
 
 const resolveActionAccent = (item: QuickActionItem, tokens: DashboardTokens) => {
-  let accentColor = GROUP_THEME[item.group].color;
-  if (item.semantic === 'danger') accentColor = tokens.colors.semantic.danger;
-  else if (item.semantic === 'warning') accentColor = tokens.colors.semantic.warning;
-  else if (ACTION_TILE_PALETTE[item.id]) accentColor = ACTION_TILE_PALETTE[item.id].color;
-
+  const accentColor = item.semantic === 'danger' ? tokens.colors.semantic.danger
+    : item.semantic === 'warning' ? tokens.colors.semantic.warning
+    : tokens.colors.brand.primary;
   const dark = tokens.isDark;
   return {
     accentColor,
     accentSoft: schoolColorWithAlpha(accentColor, dark ? 0.22 : 0.14),
-    accentBorder: schoolColorWithAlpha(accentColor, dark ? 0.42 : 0.30),
-    accentWash: schoolColorWithAlpha(accentColor, dark ? 0.20 : 0.12),
-    accentWashHot: schoolColorWithAlpha(accentColor, dark ? 0.38 : 0.24),
   };
 };
 
@@ -923,12 +792,13 @@ const QuickJumpChip = memo(function QuickJumpChip({
 }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const { accentColor, accentSoft, accentBorder } = resolveActionAccent(item, tokens);
+  const { accentColor, accentSoft } = resolveActionAccent(item, tokens);
+  const primary = item.id === 'collect';
   const IconLib = item.library;
-  const hot = hovered || pressed;
 
   return (
     <Pressable
+      {...accountsCardHover}
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
       onHoverIn={() => setHovered(true)}
@@ -945,9 +815,9 @@ const QuickJumpChip = memo(function QuickJumpChip({
           paddingHorizontal: 14,
           paddingVertical: 11,
           borderRadius: tokens.radii.control,
-          backgroundColor: hot ? accentColor : accentSoft,
-          borderWidth: 1.5,
-          borderColor: accentBorder,
+          backgroundColor: primary ? tokens.colors.brand.gradient[1] : pressed ? accentSoft : tokens.colors.surface,
+          borderWidth: 1,
+          borderColor: primary ? tokens.colors.brand.gradient[0] : tokens.colors.surfaceBorder,
           transform: hovered ? [{ translateY: -2 }] : [{ translateY: 0 }],
           minWidth: 132,
         },
@@ -959,12 +829,12 @@ const QuickJumpChip = memo(function QuickJumpChip({
           width: 32,
           height: 32,
           borderRadius: 12,
-          backgroundColor: hot ? 'rgba(255,255,255,0.22)' : accentColor,
+          backgroundColor: primary ? 'rgba(255,255,255,0.12)' : accentSoft,
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
-        <IconLib name={item.icon} size={16} color="#FFFFFF" />
+        <IconLib name={item.icon} size={16} color={primary ? '#FFD9C8' : accentColor} />
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text
@@ -972,7 +842,7 @@ const QuickJumpChip = memo(function QuickJumpChip({
           style={{
             fontSize: tokens.typography.sizes.sm,
             fontWeight: tokens.typography.weights.display,
-            color: hot ? '#FFFFFF' : tokens.colors.textPrimary,
+            color: primary ? '#FFFFFF' : tokens.colors.textPrimary,
           }}
         >
           {item.title}
@@ -1030,50 +900,27 @@ const ActionRow = memo(function ActionRow({
   featured?: boolean;
 }) {
   const IconLib = item.library;
-  const { bg, shadowColor, category } = useMemo(
-    () => resolveActionClay(item, tokens.isDark),
-    [item, tokens.isDark]
-  );
-  const { cardStyle, chevronStyle, iconStyle, washStyle, onPressIn, onPressOut, onHoverIn, onHoverOut } = useDeskCardMotion();
-  const radius = tokens.radii.card;
-  const cardH = IS_WEB ? 144 : 132;
-  const disc = IS_WEB ? 42 : 36;
-  const chevron = IS_WEB ? 26 : 22;
-
-  const clayShadow = IS_WEB
-    ? {
-        boxShadow:
-          `0px 8px 18px ${shadowColor}33, ` +
-          `-5px -5px 12px ${tokens.isDark ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.85)'}, ` +
-          `inset 2px 2px 4px rgba(255, 255, 255, 0.45), ` +
-          `inset -2.5px -2.5px 5px rgba(0, 0, 0, 0.16)`,
-      }
-    : {
-        shadowColor,
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: tokens.isDark ? 0.45 : 0.28,
-        shadowRadius: 12,
-        elevation: 6,
-      };
+  const { accentColor, accentSoft } = resolveActionAccent(item, tokens);
+  const { cardStyle, chevronStyle, iconStyle, onPressIn, onPressOut, onHoverIn, onHoverOut } = useDeskCardMotion();
+  const titleColor = featured ? '#FFFFFF' : tokens.colors.textPrimary;
+  const detailColor = featured ? '#FFD9C8' : tokens.colors.textSecondary;
 
   return (
     <Animated.View
       style={[
         {
           width,
-          height: cardH,
-          borderRadius: radius,
-          backgroundColor: bg,
+          borderRadius: tokens.radii.control,
+          backgroundColor: featured ? tokens.colors.brand.gradient[1] : tokens.colors.surface,
           borderWidth: 1,
-          borderColor: tokens.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.45)',
-          overflow: IS_WEB ? 'hidden' : 'visible',
-          position: 'relative',
+          borderColor: featured ? tokens.colors.brand.gradient[0] : tokens.colors.surfaceBorder,
         },
-        clayShadow as any,
+        tokens.shadows.card,
         cardStyle,
       ]}
     >
       <Pressable
+        {...accountsCardHover}
         accessibilityRole="button"
         accessibilityLabel={`${item.title}. ${item.description}`}
         onPressIn={onPressIn}
@@ -1084,170 +931,30 @@ const ActionRow = memo(function ActionRow({
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
           router.push(item.route);
         }}
-        style={[StyleSheet.absoluteFill, webCursor]}
+        style={[{ flex: 1, borderRadius: tokens.radii.control - 1, padding: 14, minHeight: 132, gap: 12 }, webCursor]}
       >
-        <LinearGradient
-          colors={tokens.isDark ? ['rgba(255,255,255,0.05)', 'rgba(0,0,0,0.15)'] : ['rgba(255,255,255,0.26)', 'rgba(0,0,0,0.06)']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
-          pointerEvents="none"
-        />
-        <Animated.View style={[StyleSheet.absoluteFill, washStyle]} pointerEvents="none">
-          <LinearGradient
-            colors={['rgba(255,255,255,0.14)', 'transparent']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-        </Animated.View>
-
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            width: IS_WEB ? 90 : 80,
-            height: IS_WEB ? 90 : 80,
-            borderRadius: IS_WEB ? 45 : 40,
-            borderWidth: 1.5,
-            borderColor: 'rgba(255,255,255,0.08)',
-            bottom: IS_WEB ? -20 : -15,
-            right: IS_WEB ? -20 : -15,
-          }}
-        />
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            width: IS_WEB ? 44 : 38,
-            height: IS_WEB ? 44 : 38,
-            borderRadius: IS_WEB ? 22 : 19,
-            borderWidth: 1,
-            borderColor: 'rgba(255,255,255,0.05)',
-            bottom: IS_WEB ? 40 : 35,
-            right: IS_WEB ? -10 : -8,
-          }}
-        />
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            width: IS_WEB ? 24 : 18,
-            height: IS_WEB ? 24 : 18,
-            borderRadius: IS_WEB ? 12 : 9,
-            backgroundColor: 'rgba(255,255,255,0.06)',
-            bottom: IS_WEB ? 45 : 38,
-            right: IS_WEB ? 25 : 20,
-          }}
-        />
-
-        <Animated.View
-          style={[
-            {
-              position: 'absolute',
-              top: 12,
-              left: 12,
-              width: disc,
-              height: disc,
-              borderRadius: IS_WEB ? 14 : 11,
-              backgroundColor: 'rgba(255,255,255,0.22)',
-              borderColor: 'rgba(255,255,255,0.32)',
-              borderWidth: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 2,
-              ...(IS_WEB ? { boxShadow: '1px 2px 4px rgba(0,0,0,0.12), inset 1px 1px 2px rgba(255,255,255,0.35)' } : {}),
-            },
-            iconStyle,
-          ]}
-        >
-          <IconLib name={item.icon} size={IS_WEB ? 18 : 16} color="#FFFFFF" />
-        </Animated.View>
-
-        <View
-          style={{
-            position: 'absolute',
-            top: 12,
-            right: 12,
-            zIndex: 2,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            paddingHorizontal: featured ? 8 : 9,
-            paddingVertical: featured ? 5 : 4,
-            borderRadius: 10,
-            backgroundColor: featured ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.15)',
-            borderWidth: 1,
-            borderColor: featured ? 'rgba(255,255,255,0.36)' : 'rgba(255,255,255,0.15)',
-            ...(IS_WEB ? { boxShadow: featured
-              ? '1px 2px 4px rgba(0,0,0,0.12), inset 1px 1px 2px rgba(255,255,255,0.35)'
-              : 'inset 1px 1px 2px rgba(0,0,0,0.2), inset -1px -1px 2px rgba(255,255,255,0.1)' } : {}),
-          }}
-        >
-          {featured ? (
-            <Ionicons name="sparkles" size={9} color="#FFFFFF" />
-          ) : (
-            <View style={{ width: 4.5, height: 4.5, borderRadius: 2.25, backgroundColor: '#FFFFFF' }} />
-          )}
-          <Text
-            style={{
-              fontSize: featured ? 9 : 8,
-              fontWeight: tokens.typography.weights.display,
-              letterSpacing: featured ? 0.6 : 1.6,
-              color: '#FFFFFF',
-            }}
-          >
-            {featured ? 'START HERE' : category}
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <Animated.View style={[{
+            width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center',
+            backgroundColor: featured ? 'rgba(255,255,255,0.14)' : accentSoft,
+          }, iconStyle]}>
+            <IconLib name={item.icon} size={18} color={featured ? '#FFD9C8' : accentColor} />
+          </Animated.View>
+          <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 10, fontWeight: '600', letterSpacing: 0.8, color: detailColor }}>
+            {featured ? 'START HERE' : ACTION_TAGS[item.id] ?? ACTION_TAGS[item.group]}
           </Text>
         </View>
-
-        <View style={{ position: 'absolute', bottom: 12, left: 12, right: 42, zIndex: 2 }}>
-          <Text
-            numberOfLines={1}
-            style={{
-              fontSize: IS_WEB ? 15 : 13.5,
-              fontWeight: tokens.typography.weights.display,
-              color: '#FFFFFF',
-              letterSpacing: -0.2,
-            }}
-          >
-            {item.title}
-          </Text>
-          <Text
-            numberOfLines={1}
-            style={{
-              fontSize: IS_WEB ? 10.5 : 9.5,
-              fontWeight: tokens.typography.weights.body,
-              color: 'rgba(255,255,255,0.78)',
-              marginTop: 2,
-            }}
-          >
-            {item.description}
-          </Text>
+        <View style={{ flex: 1, justifyContent: 'flex-end', gap: 4 }}>
+          <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
+            <Text style={{ flex: 1, fontSize: 15, fontWeight: '700', color: titleColor }}>
+              {item.title}
+            </Text>
+            <Animated.View style={chevronStyle}>
+              <Ionicons name="arrow-forward" size={14} color={detailColor} />
+            </Animated.View>
+          </View>
+          <Text style={{ fontSize: 12, lineHeight: 17, color: detailColor }}>{item.description}</Text>
         </View>
-
-        <Animated.View
-          style={[
-            {
-              position: 'absolute',
-              bottom: 12,
-              right: 12,
-              width: chevron,
-              height: chevron,
-              borderRadius: chevron / 2,
-              backgroundColor: 'rgba(255,255,255,0.22)',
-              borderWidth: 1,
-              borderColor: 'rgba(255,255,255,0.32)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 2,
-              ...(IS_WEB ? { boxShadow: '1px 2px 4px rgba(0,0,0,0.12), inset 1px 1px 2px rgba(255,255,255,0.35)' } : {}),
-            },
-            chevronStyle,
-          ]}
-        >
-          <Ionicons name="chevron-forward" size={IS_WEB ? 13 : 10} color="#FFFFFF" />
-        </Animated.View>
       </Pressable>
     </Animated.View>
   );
@@ -1294,9 +1001,10 @@ const OperationsDesk = memo(function OperationsDesk({
     })).filter((g) => g.items.length > 0);
   }, [actions, filtered, searching]);
 
-  const restCols = Math.max(2, Math.floor((gridW + REST_GAP) / (228 + REST_GAP)));
+  const compactColumns = gridW >= 2 * 148 + REST_GAP ? 2 : 1;
+  const restCols = Math.max(compactColumns, Math.floor((gridW + REST_GAP) / (228 + REST_GAP)));
   const restCardW = Math.max(148, Math.floor((gridW - REST_GAP * (restCols - 1)) / restCols));
-  const spotCols = Math.min(spotlightRow.length || 1, gridW >= 840 ? 4 : 2);
+  const spotCols = Math.min(spotlightRow.length || 1, gridW >= 840 ? 4 : compactColumns);
   const spotCardW = Math.max(148, Math.floor((gridW - REST_GAP * (spotCols - 1)) / spotCols));
 
   return (
@@ -1380,9 +1088,9 @@ const OperationsDesk = memo(function OperationsDesk({
             id: g.id,
             label: g.label,
             icon: GROUP_THEME[g.id].icon,
-            color: GROUP_THEME[g.id].color,
-            soft: GROUP_THEME[g.id].soft,
-            border: GROUP_THEME[g.id].border,
+            color: tokens.colors.brand.primary,
+            soft: tokens.colors.brand.primarySoft,
+            border: tokens.colors.brand.primaryBorder,
           })),
         ]).map((chip) => {
           const active = group === chip.id;
@@ -1402,8 +1110,8 @@ const OperationsDesk = memo(function OperationsDesk({
                   paddingVertical: 7,
                   borderRadius: tokens.radii.control,
                   borderWidth: 1.5,
-                  backgroundColor: active ? chip.color : hovered || pressed ? chip.soft : tokens.colors.surface,
-                  borderColor: active || hovered ? chip.border : tokens.colors.innerBorder,
+                  backgroundColor: active ? tokens.colors.brand.gradient[1] : hovered || pressed ? chip.soft : tokens.colors.surface,
+                  borderColor: active ? tokens.colors.brand.gradient[0] : hovered ? chip.border : tokens.colors.surfaceBorder,
                   transform: hovered && !active ? [{ translateY: -1 }] : [{ translateY: 0 }],
                 },
                 webCursor,
@@ -1414,7 +1122,7 @@ const OperationsDesk = memo(function OperationsDesk({
                 style={{
                   fontSize: tokens.typography.sizes.xs,
                   fontWeight: tokens.typography.weights.display,
-                  color: active ? '#FFFFFF' : chip.color,
+                  color: active ? '#FFFFFF' : tokens.colors.textSecondary,
                   letterSpacing: 0.2,
                 }}
               >
@@ -1460,7 +1168,7 @@ const OperationsDesk = memo(function OperationsDesk({
                   width: 28,
                   height: 28,
                   borderRadius: 10,
-                  backgroundColor: theme.color,
+                  backgroundColor: tokens.colors.brand.gradient[0],
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
@@ -1471,7 +1179,7 @@ const OperationsDesk = memo(function OperationsDesk({
                 style={{
                   fontSize: tokens.typography.sizes.sm,
                   fontWeight: tokens.typography.weights.display,
-                  color: theme.color,
+                  color: tokens.colors.textPrimary,
                 }}
               >
                 {theme.sectionLabel}
@@ -1848,6 +1556,7 @@ const TransactionRow = memo(function TransactionRow({
 
   return (
     <Pressable
+      {...accountsCardHover}
       onPress={onPress}
       style={({ pressed }) => [
         {
@@ -2099,16 +1808,45 @@ function mapDashboardTransactions(rows: any[]) {
 
 // ─── Main AccountsDashboard Component ─────────────────────────────────────────
 export default function AccountsDashboard() {
+  const { user, schoolId, role } = useAuth();
+  return <AccountsWorkspace key={`${schoolId}:${user?.userId || user?.id}:${role}`} />;
+}
+
+function AccountsWorkspace() {
   const router = useRouter();
   const { t } = useTranslation();
-  const { user, role } = useAuth();
+  const { user, role, schoolId } = useAuth();
   const { hasPermission } = usePermissions();
   const { theme, isDark } = useTheme();
   const { shellActive } = useAccountsWebChrome();
   const layout = useLayout(shellActive);
   const { isWeb, contentW, CARD_H_PAD, winW } = layout;
 
-  const tokens = useMemo(() => getDashboardTokens(theme, isDark), [theme, isDark]);
+  const tokens = useMemo<DashboardTokens>(() => {
+    const base = getDashboardTokens(theme, isDark);
+    const palette = campusColors(isDark);
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        canvas: isDark ? '#141518' : '#F8F6F4',
+        surface: palette.paper,
+        surfaceBorder: palette.border,
+        innerPanel: palette.map,
+        textPrimary: palette.ink,
+        textSecondary: palette.faint,
+        textMuted: palette.faint,
+        brand: {
+          primary: palette.accent,
+          primaryLight: '#FF896D',
+          primarySoft: palette.tint,
+          primaryBorder: schoolColorWithAlpha(palette.accent, 0.23),
+          shadow: schoolColorWithAlpha(palette.accent, 0.18),
+          gradient: ['#D9361D', '#202124'],
+        },
+      },
+    };
+  }, [theme, isDark]);
 
   const shimmerClock = useSharedValue(0);
   useEffect(() => {
@@ -2123,7 +1861,8 @@ export default function AccountsDashboard() {
     return () => cancelAnimation(shimmerClock);
   }, [shimmerClock]);
 
-  const headerScrollY = useSharedValue(60);
+  const scrollRef = useRef<ScrollView>(null);
+  const insets = useSafeAreaInsets();
 
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState<Record<string, boolean>>({});
@@ -2147,9 +1886,12 @@ export default function AccountsDashboard() {
     'accounts-dashboard-stats',
     DASHBOARD_CACHE_TTL_MS,
     authUserId,
-    { query: { for_accounts: '1' }, persist: true }
+    { query: { for_accounts: '1' }, persist: true, revalidateOnMount: true }
   );
 
+  const campus = useCampusDues(authUserId, schoolId,
+    statsData?.stats?.pending_dues != null && normalizeAccountsDashboardConfig(statsData?.config).pending_dues !== false);
+  const refreshCampus = campus.refresh;
   const recentFromStats = statsData?.stats?.recent_transactions;
   const shouldFetchRecentTx = !!authUserId && !(Array.isArray(recentFromStats) && recentFromStats.length > 0);
   const recentTxQuery = canSeeAllCollections ? '' : `received_by=${authUserId}`;
@@ -2194,11 +1936,11 @@ export default function AccountsDashboard() {
     setRefreshing(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      await Promise.all([refetchStats(), refetchRecentTransactions(), refetchStories(), refetchSlides()]);
+      await Promise.all([refreshCampus(), refetchStats(), refetchRecentTransactions(), refetchStories(), refetchSlides()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchStats, refetchRecentTransactions, refetchStories, refetchSlides]);
+  }, [refreshCampus, refetchStats, refetchRecentTransactions, refetchStories, refetchSlides]);
 
   useEffect(() => {
     const showLoader = statsLoading && !statsData;
@@ -2217,11 +1959,11 @@ export default function AccountsDashboard() {
     setConfig(effectiveConfig);
 
     setStats({
-      totalCollection: rawStats.total_collection_month !== undefined ? `₹${rawStats.total_collection_month.toLocaleString()}` : null,
+      totalCollection: rawStats.total_collection_month !== undefined ? `₹${rawStats.total_collection_month.toLocaleString('en-IN')}` : null,
       totalCollectionRaw: Number(rawStats.total_collection_month ?? 0),
-      todaysCollection: rawStats.todays_collection !== undefined ? `₹${rawStats.todays_collection.toLocaleString()}` : null,
+      todaysCollection: rawStats.todays_collection !== undefined ? `₹${rawStats.todays_collection.toLocaleString('en-IN')}` : null,
       todaysCollectionRaw: Number(rawStats.todays_collection ?? 0),
-      pendingDues: rawStats.pending_dues !== undefined ? `₹${rawStats.pending_dues.toLocaleString()}` : null,
+      pendingDues: rawStats.pending_dues !== undefined ? `₹${rawStats.pending_dues.toLocaleString('en-IN')}` : null,
       pendingDuesRaw: Number(rawStats.pending_dues ?? 0),
     });
 
@@ -2350,38 +2092,21 @@ export default function AccountsDashboard() {
   const bodyPadH = isWeb ? 28 : CARD_H_PAD;
   const roleLine = user?.role?.name || 'Accountant';
 
+  const openRoute = (route: string) => {
+    setIsMenuOpen(false);
+    router.push(route as never);
+  };
   const dashboardBody = (
     <>
-      <View style={{ backgroundColor: '#15245C', paddingTop: isWeb ? 16 : 76 }}>
-        <AccountsHero
-          firstName={firstName}
-          roleLine={roleLine}
-          chipLabel={SCHOOL_CONFIG.name}
-          photoUrl={user?.photoUrl}
-          pendingDues={stats?.pendingDuesRaw || 0}
-          todaysCollection={stats?.todaysCollectionRaw || 0}
-          unreadUpdates={popupUnread || 0}
-          slides={heroSlides ?? []}
-          stories={schoolStories ?? []}
-          canAddStories
-          addPhotoUrl={user?.photoUrl}
-          onReviewDues={() => router.push('/accounts/fees/fee-due-slips' as any)}
-          onViewTodayCollection={() => router.push('/accounts/fees/today-collection' as any)}
-          onCollectFees={() => router.push('/accounts/fees' as any)}
-          onViewUpdates={() => router.push('/accounts/updates' as any)}
-          onPublished={() => { void refetchStories(); }}
-          onAccountSwitched={onRefresh}
-        />
-      </View>
-
-      <View style={{ paddingHorizontal: bodyPadH, paddingTop: isWeb ? 24 : 20 }}>
       <PaymentDueBanner />
-
+      <CampusPanel dues={campus} dark={isDark} onTools={() => setIsMenuOpen(true)} waiting={loading} />
+      <View style={{ paddingHorizontal: bodyPadH, paddingTop: isWeb ? 24 : 16 }}>
+      <SelfAttendanceEntry />
       <QuickJumpRow actions={quickActions} tokens={tokens} router={router} />
 
       {carouselCards.length > 0 && (
         isWeb ? (
-          <Animated.View entering={enter(60)} style={{ flexDirection: 'row', gap: 16, marginBottom: 18 }}>
+          <Animated.View entering={enter(60)} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
             {carouselCards.map((card) => (
               <DashboardStatCard
                 key={card.id}
@@ -2390,7 +2115,7 @@ export default function AccountsDashboard() {
                 tokens={tokens}
                 clock={shimmerClock}
                 router={router}
-                style={{ flex: 1 }}
+                style={{ flexGrow: 1, flexBasis: 180 }}
               />
             ))}
           </Animated.View>
@@ -2511,105 +2236,38 @@ export default function AccountsDashboard() {
     </>
   );
 
-  const canvasWash = isDark
-    ? (['#0B1220', tokens.colors.canvas] as [string, string])
-    : (['#EEF2FF', '#F5F3FF', tokens.colors.canvas] as [string, string, string]);
-
-  if (isWeb) {
-    return (
-      <View style={{ flex: 1, backgroundColor: tokens.colors.canvas }}>
-        <LinearGradient
-          colors={canvasWash}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 1 }}
-          style={{ position: 'absolute', top: 280, left: 0, right: 0, height: 280 }}
-          pointerEvents="none"
-        />
-        <TourScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingBottom: 56 }}
-          overScrollMode="never"
-          scrollEventThrottle={16}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={tokens.colors.brand.primary}
-              colors={[tokens.colors.brand.primary]}
-            />
-          }
-        >
-          {dashboardBody}
-        </TourScrollView>
-      </View>
-    );
-  }
-
   return (
     <View style={{ flex: 1, backgroundColor: tokens.colors.canvas }}>
-      <LinearGradient
-        colors={canvasWash}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={{ position: 'absolute', top: 280, left: 0, right: 0, height: 240 }}
-        pointerEvents="none"
-      />
-      <StatusBar barStyle="light-content" />
-
-      <TourTarget id="screen.accounts-dashboard.overview" style={{ zIndex: 100, elevation: 20 }}><AdminHeader
-        title={t('accounts_dashboard.dashboard_title', 'Dashboard')}
-        onMenuPress={() => setIsMenuOpen(true)}
-        scrollY={headerScrollY}
-      /></TourTarget>
-
-      <DashboardMenuOverlay
-        isOpen={isMenuOpen}
-        onClose={() => setIsMenuOpen(false)}
-        items={[
-          {
-            title: 'Dashboard',
-            description: 'Financial Overview',
-            icon: 'grid-outline',
-            route: '/accounts/dashboard',
-            gradient: tokens.colors.brand.gradient,
-          },
-          ...quickActions.map((a) => ({
-            title: a.title,
-            description: a.description,
-            icon: a.icon,
-            route: a.route,
-            gradient: a.semantic === 'danger'
-              ? tokens.colors.semantic.dangerGradient
-              : a.semantic === 'warning'
-              ? tokens.colors.semantic.warningGradient
-              : tokens.colors.brand.gradient,
-          })),
-        ]}
-        onItemPress={(route) => {
-          setIsMenuOpen(false);
-          router.push(route as any);
-        }}
-        activeRoute="/accounts/dashboard"
-      />
-
-      <TourTarget id="screen.accounts-dashboard.workspace" native><TourScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingBottom: 52 }}
-        overScrollMode="never"
-        scrollEventThrottle={16}
-        bounces
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={tokens.colors.brand.primary}
-            colors={[tokens.colors.brand.primary]}
-            progressBackgroundColor={tokens.colors.surface}
-          />
-        }
-      >
-        {dashboardBody}
-      </TourScrollView></TourTarget>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+      <CampusHeader tools={quickActions} unread={popupUnread} open={isMenuOpen} setOpen={setIsMenuOpen}
+        refresh={onRefresh} home={() => scrollRef.current?.scrollTo({ y: 0, animated: false })}>
+        <AccountsHero
+          firstName={firstName}
+          roleLine={roleLine}
+          chipLabel={SCHOOL_CONFIG.name}
+          pendingDues={stats?.pendingDuesRaw || 0}
+          todaysCollection={stats?.todaysCollectionRaw || 0}
+          unreadUpdates={popupUnread || 0}
+          slides={heroSlides ?? []}
+          stories={schoolStories ?? []}
+          canAddStories
+          onReviewDues={() => openRoute('/accounts/fees/fee-due-slips')}
+          onViewTodayCollection={() => openRoute('/accounts/fees/today-collection')}
+          onCollectFees={() => openRoute('/accounts/fees')}
+          onViewUpdates={() => openRoute('/accounts/updates')}
+          onPublished={() => { void refetchStories(); }}
+          onAccountSwitched={onRefresh}
+        />
+      </CampusHeader>
+      <TourTarget id="screen.accounts-dashboard.workspace" style={{ flex: 1 }}>
+        <TourScrollView ref={scrollRef} style={{ flex: 1 }} keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: 52 + insets.bottom }} overScrollMode="never"
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh}
+            tintColor={tokens.colors.brand.primary} colors={[tokens.colors.brand.primary]}
+            progressBackgroundColor={tokens.colors.surface} />}>
+          {dashboardBody}
+        </TourScrollView>
+      </TourTarget>
     </View>
   );
 }

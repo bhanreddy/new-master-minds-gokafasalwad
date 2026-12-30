@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Platform, StyleSheet, useWindowDimensions } from 'react-native';
 import { Stack, usePathname, useRouter } from 'expo-router';
 import { useRequireRole } from '../../src/hooks/useRequireRole';
-export { ErrorBoundary } from '@/src/components/ErrorBoundary';
 import { AccountsWebChromeProvider } from '../../src/contexts/AccountsWebChromeContext';
+import { AccountsHoverStyles } from '../../src/components/accounts/AccountsHoverStyles';
 import AdminHeader from '../../src/components/AdminHeader';
 import AccountsWebSidebar, {
   ACCOUNTS_SIDEBAR_NAV,
@@ -17,6 +17,10 @@ import { useTheme } from '../../src/hooks/useTheme';
 import { usePermissions } from '../../src/hooks/usePermissions';
 import { useAuth } from '../../src/hooks/useAuth';
 import { StudentService } from '../../src/services/studentService';
+
+export { ErrorBoundary } from '@/src/components/ErrorBoundary';
+
+export const unstable_settings = { initialRouteName: 'dashboard' };
 
 export default function AccountsLayout() {
   useRequireRole('accountant', 'admin', 'principal');
@@ -66,8 +70,9 @@ export default function AccountsLayout() {
       sidebarCollapsed,
       setSidebarCollapsed,
       openMobileNav,
+      pendingEnrollmentsBadge: pendingEnrollmentBadge,
     }),
-    [isWideWeb, sidebarCollapsed, openMobileNav],
+    [isWideWeb, sidebarCollapsed, openMobileNav, pendingEnrollmentBadge],
   );
 
   const mobileNavItems = useMemo(
@@ -94,6 +99,7 @@ export default function AccountsLayout() {
 
   const stack = (
     <Stack
+      initialRouteName="dashboard"
       screenOptions={{
         headerShown: false,
         animation: 'slide_from_right',
@@ -106,19 +112,20 @@ export default function AccountsLayout() {
 
   return (
     <AccountsWebChromeProvider value={chromeValue}>
+      <AccountsHoverStyles />
       {isWideWeb ? (
         <View style={[styles.root, { backgroundColor: theme.colors.background }]}>
-          <AdminHeader
+          {showBack && <AdminHeader
             title={shellTitle}
             showBackButton={showBack}
             showMenuButton
             onMenuPress={() => setSidebarCollapsed((c) => !c)}
-          />
+          />}
           <View style={styles.bodyRow}>
-            <AccountsWebSidebar
+            {showBack && <AccountsWebSidebar
               collapsed={sidebarCollapsed}
               pendingEnrollmentsBadge={pendingEnrollmentBadge}
-            />
+            />}
             <View style={styles.stackCell}>{stack}</View>
           </View>
         </View>
@@ -126,6 +133,7 @@ export default function AccountsLayout() {
         <View style={[styles.root, { backgroundColor: theme.colors.background }]}>
           {stack}
           <DashboardMenuOverlay
+            accountsAppearance
             isOpen={mobileNavOpen}
             onClose={closeMobileNav}
             items={mobileNavItems}

@@ -1,4 +1,6 @@
-import { useEffect } from 'react';
+import { canAccessSelfAttendance } from '../utils/selfAttendanceEligibility';
+import {consumePendingMedia} from '../features/media/client';
+import { useEffect, useRef } from 'react';
 import { useRouter, useSegments, useRootNavigationState, useGlobalSearchParams } from 'expo-router';
 import { useAuth } from './useAuth';
 import { AuthService } from '../services/authService';
@@ -11,6 +13,7 @@ import { getStaffPortalSession } from '../services/staffPortalSession';
 const PUBLIC_ROUTES = ['welcome', 'login', 'qr-login', 'signup', 'tc-qa'];
 
 export function useAuthGuard() {
+  const pendingRedirect=useRef(false);
   const { user, loading } = useAuth();
   const router = useRouter();
   const segments = useSegments();
@@ -24,6 +27,7 @@ export function useAuthGuard() {
     if (loading) return;
 
     const currentSegment = segments[0] as string || 'index';
+    if(currentSegment!=='login')pendingRedirect.current=false;
 
     // Check if we are in a public route group
     const inAuthGroup = PUBLIC_ROUTES.includes(currentSegment);
@@ -36,6 +40,13 @@ export function useAuthGuard() {
     const inLibraryGroup = currentSegment === 'library';
     const inAdmissionPublic = segments[0] === 'admission' && (segments[1] === 'login' || segments[1] === 'enquiry');
     const inAdmissionProtected = segments[0] === 'admission' && segments[1] === 'dashboard';
+
+    // Shared personal attendance lives outside role-specific portal navigators.
+    if (currentSegment === 'my-attendance') {
+      if (!user) router.replace('/welcome');
+      else if (!canAccessSelfAttendance(user)) router.replace(getHomeRouteForRole(user.role?.code));
+      return;
+    }
 
     // 1. User IS logged in
     if (user) {
@@ -111,11 +122,17 @@ export function useAuthGuard() {
       // Only redirect to home if they are explicitly sitting on an auth/public screen
       // We ignore `currentRoute === ''` to allow AnimatedSplash to finish animating.
       if (inAuthGroup) {
-        const qrMode = searchParams.mode;
-        const addingViaQr = currentSegment === 'qr-login' && (
-          qrMode === 'add' || (Array.isArray(qrMode) && qrMode.includes('add'))
-        );
-        if (addingViaQr) return;
+        if(currentSegment==='qr-login') return; // QR login also owns account-add navigation.
+        if(currentSegment==='login'){
+          if ((isStudentRole(roleCode) && user.has_student_profile===false) ||
+              (isStaffPortalRole(roleCode) && user.has_staff_profile===false)) {
+            router.replace('/no-profile'); return;
+          }
+          if(pendingRedirect.current)return;
+          pendingRedirect.current=true;
+          void consumePendingMedia().then(token=>{if(token)router.replace({pathname:'/q/[token]',params:{token}} as never);else router.replace(homeRoute);}).catch(()=>{pendingRedirect.current=false;router.replace(homeRoute);});
+          return;
+        }
         if (__DEV__) {}
         router.replace(homeRoute);
       }
@@ -156,5 +173,5 @@ export function useAuthGuard() {
       }
     }
 
-  }, [user, loading, segments, rootNavigationState?.key, searchParams.mode]);
+  }, [user, loading, segments, rootNavigationState?.key, searchParams.mode, router]);
 }

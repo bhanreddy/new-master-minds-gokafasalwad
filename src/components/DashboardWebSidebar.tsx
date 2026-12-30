@@ -17,14 +17,13 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { usePathname, useRouter } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
-import { SCHOOL_NAME } from "../constants/school";
+import { CampusColors } from "./admin-dashboard/campus/useCampus";
 import { SCHOOL_CONFIG } from "../constants/schoolConfig";
 import {
   buildSidebarSections,
   COMPACT_SIDEBAR_GROUPS,
   sidebarRouteActive,
 } from "../constants/adminSidebarPresentation";
-import { useAuth } from "../hooks/useAuth";
 import { useTheme } from "../hooks/useTheme";
 import { useAdminWebChrome } from "../contexts/AdminWebChromeContext";
 import { useAdminAppSearch } from "./AdminAppSearch";
@@ -72,9 +71,9 @@ export default function DashboardWebSidebar({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const p = useSidebarPalette();
+  const campus=React.useContext(CampusColors);
   const s = useMemo(() => createStyles(p), [p]);
   const themeAction = isDark ? "Switch to light mode" : "Switch to dark mode";
   const { setSidebarCollapsed } = useAdminWebChrome();
@@ -316,13 +315,6 @@ export default function DashboardWebSidebar({
   const moreItems = unfiltered.sections
     .filter((section) => !COMPACT_SIDEBAR_GROUPS.includes(section.category))
     .flatMap((section) => section.items);
-  const initials = (user?.displayName || "Admin")
-    .split(" ")
-    .filter(Boolean)
-    .map((name) => name[0])
-    .slice(0, 2)
-    .join("")
-    .toUpperCase();
   return (
     <View
       role="navigation"
@@ -371,17 +363,17 @@ export default function DashboardWebSidebar({
       <View style={[s.brand, collapsed && s.brandCollapsed]}>
         <View style={s.logoRim}>
           <View style={s.logo}>
-            <Image
-              source={SCHOOL_CONFIG.logo}
+            {(!campus || campus.logo) && <Image
+              source={campus?.logo ?? SCHOOL_CONFIG.logo}
               style={{ width: 29, height: 29, resizeMode: "contain" }}
-            />
+            />}
           </View>
         </View>
         {!collapsed && (
           <>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={2} style={s.schoolName}>
-                {SCHOOL_NAME}
+                {campus?.name ?? SCHOOL_CONFIG.name}
               </Text>
               <Text style={s.brandCaption}>SCHOOL WORKSPACE</Text>
             </View>
@@ -607,7 +599,7 @@ export default function DashboardWebSidebar({
           />
           {!collapsed && (
             <>
-              <Text style={s.settingsText}>
+              <Text style={s.themeText}>
                 {isDark ? "Dark mode" : "Light mode"}
               </Text>
               <View
@@ -627,56 +619,6 @@ export default function DashboardWebSidebar({
                   ]}
                 />
               </View>
-            </>
-          )}
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="School settings"
-          onPress={() => navigate("/admin/settings")}
-          {...tooltipProps("sidebar-settings", "School settings")}
-          style={({ hovered }) => [
-            s.settings,
-            collapsed && { justifyContent: "center", paddingHorizontal: 0 },
-            hovered && s.hoveredItem,
-          ]}
-        >
-          <Ionicons name="settings-outline" size={18} color={p.icon} />
-          {!collapsed && (
-            <>
-              <Text style={s.settingsText}>Workspace settings</Text>
-              <Ionicons name="chevron-forward" size={11} color={p.muted} />
-            </>
-          )}
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Your profile and settings"
-          onPress={() => navigate("/admin/settings")}
-          {...tooltipProps(
-            "sidebar-profile",
-            user?.displayName || "Your profile",
-          )}
-          style={({ hovered }) => [
-            s.profile,
-            collapsed && { justifyContent: "center", paddingHorizontal: 0 },
-            hovered && { backgroundColor: p.hover },
-          ]}
-        >
-          <LinearGradient colors={p.avatarGradient} style={s.avatar}>
-            <Text style={s.initials}>{initials}</Text>
-          </LinearGradient>
-          {!collapsed && (
-            <>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text numberOfLines={1} style={s.profileName}>
-                  {user?.displayName || "Administrator"}
-                </Text>
-                <Text numberOfLines={1} style={s.profileRole}>
-                  {user?.role?.name || "School administrator"}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={12} color={p.muted} />
             </>
           )}
         </Pressable>
@@ -943,15 +885,6 @@ const createStyles = (p: SidebarPalette) =>
       borderTopColor: p.divider,
       backgroundColor: p.footer,
     },
-    settings: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      minHeight: 35,
-      paddingHorizontal: 11,
-      borderRadius: 9,
-      marginBottom: 7,
-    },
     themeControl: {
       flexDirection: "row",
       alignItems: "center",
@@ -977,37 +910,7 @@ const createStyles = (p: SidebarPalette) =>
       borderRadius: 6,
       backgroundColor: p.switchThumb,
     },
-    settingsText: { color: p.secondary, fontSize: 11, flex: 1 },
-    profile: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      paddingHorizontal: 7,
-      paddingVertical: 7,
-      borderRadius: 10,
-    },
-    avatar: {
-      width: 34,
-      height: 34,
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: 11,
-      borderWidth: 1,
-      borderColor: p.avatarLine,
-    },
-    initials: {
-      color: p.avatarText,
-      fontSize: 11,
-      fontWeight: "600",
-      letterSpacing: 0.2,
-    },
-    profileName: {
-      color: p.text,
-      fontSize: 11,
-      lineHeight: 17,
-      fontWeight: "600",
-    },
-    profileRole: { color: p.muted, fontSize: 9, lineHeight: 15 },
+    themeText: { color: p.secondary, fontSize: 11, flex: 1 },
     empty: { alignItems: "center", padding: 20, gap: 9 },
     emptyTitle: { color: p.text, fontSize: 12, fontWeight: "600" },
     emptyText: {

@@ -4,6 +4,7 @@ import { PLAYER_STATES, type YoutubeIframeRef } from 'react-native-youtube-ifram
 
 type YTPlayer = {
   destroy: () => void;
+  pauseVideo: () => void;
   getDuration: () => number;
   getCurrentTime: () => number;
   seekTo: (seconds: number, allowSeekAhead: boolean) => void;
@@ -27,6 +28,7 @@ declare global {
           events?: {
             onReady?: (e: { target: YTPlayer }) => void;
             onStateChange?: (e: { data: number; target: YTPlayer }) => void;
+            onAutoplayBlocked?: () => void;
             onError?: (e: { data: number }) => void;
           };
         }
@@ -62,7 +64,7 @@ function ensureYouTubeIframeAPI(): Promise<void> {
   if (apiLoadPromise) return apiLoadPromise;
 
   apiLoadPromise = new Promise((resolve) => {
-    const done = () => resolve();
+    const done = () => { if (!window.YT?.Player) apiLoadPromise=null; resolve(); };
     const previous = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       previous?.();
@@ -70,6 +72,7 @@ function ensureYouTubeIframeAPI(): Promise<void> {
     };
 
     const tag = document.createElement('script');
+    tag.onerror = done;
     tag.src = 'https://www.youtube.com/iframe_api';
     const first = document.getElementsByTagName('script')[0];
     first.parentNode?.insertBefore(tag, first);
@@ -91,6 +94,7 @@ function ensureYouTubeIframeAPI(): Promise<void> {
 
 export type LMSWebYoutubePlayerProps = {
   videoId: string;
+  paused?:boolean;
   width: number;
   height: number;
   /** Must be stable and unique per open video (e.g. material id). */
@@ -102,13 +106,15 @@ export type LMSWebYoutubePlayerProps = {
 
 const LMSWebYoutubePlayer = forwardRef<YoutubeIframeRef, LMSWebYoutubePlayerProps>(
   function LMSWebYoutubePlayer(
-    { videoId, width, height, hostDomId, onReady, onChangeState, onError },
+    { videoId, width, height, hostDomId, onReady, onChangeState, onError,paused },
     ref
   ) {
     const playerRef = useRef<YTPlayer | null>(null);
     const readyCalledRef = useRef(false);
     const cbRef = useRef({ onReady, onChangeState, onError });
     cbRef.current = { onReady, onChangeState, onError };
+
+    useEffect(()=>{if(paused)playerRef.current?.pauseVideo?.();},[paused]);
 
     const safeId = `lms-yt-${hostDomId.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
 
@@ -159,13 +165,15 @@ const LMSWebYoutubePlayer = forwardRef<YoutubeIframeRef, LMSWebYoutubePlayerProp
 
       (async () => {
         await ensureYouTubeIframeAPI();
-        if (cancelled || !window.YT?.Player) {
+        if (cancelled) return;
+        if (!window.YT?.Player) {
           cbRef.current.onError?.('YouTube API failed to load');
           return;
         }
 
         const el = await waitForHostEl(90);
-        if (cancelled || !el) {
+        if (cancelled) return;
+        if (!el) {
           cbRef.current.onError?.('Video player container not ready');
           return;
         }
@@ -178,14 +186,18 @@ const LMSWebYoutubePlayer = forwardRef<YoutubeIframeRef, LMSWebYoutubePlayerProp
         playerRef.current = null;
 
         try {
-          playerRef.current = new window.YT.Player(safeId, {
+          // YT replaces and removes its target. Keep the React-owned container intact.
+          const target=document.createElement('div');
+          el.replaceChildren(target);
+          playerRef.current = new window.YT.Player(target, {
             width,
             height,
             videoId,
             playerVars: {
               playsinline: 1,
               rel: 0,
-              modestbranding: 1,
+              origin: window.location.origin,
+              autoplay: 0,
               controls: 1,
             },
             events: {
@@ -194,12 +206,14 @@ const LMSWebYoutubePlayer = forwardRef<YoutubeIframeRef, LMSWebYoutubePlayerProp
                 readyCalledRef.current = true;
                 cbRef.current.onReady();
               },
+              onAutoplayBlocked: () => { if (!cancelled) cbRef.current.onChangeState(PLAYER_STATES.PAUSED); },
               onStateChange: (e) => {
+                if (cancelled) return;
                 const mapped = YT_STATE_TO_ENUM[e.data];
                 if (mapped !== undefined) cbRef.current.onChangeState(mapped);
               },
               onError: (e) => {
-                cbRef.current.onError?.(String(e.data));
+                if (!cancelled) cbRef.current.onError?.(String(e.data));
               },
             },
           });
