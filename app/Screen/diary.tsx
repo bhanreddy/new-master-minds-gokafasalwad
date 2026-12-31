@@ -1,3 +1,4 @@
+import { dateLanguage, localEnglishName } from '../../src/config/language';
 import { TourTarget, TourScrollView } from '@/src/features/app-tour';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
@@ -43,7 +44,7 @@ import DiaryEntry from '../../src/database/models/DiaryEntry';
 import { sync, hasRemoteDiaryChanges } from '../../src/database/sync';
 import { useTheme, SchoolTheme } from '../../src/hooks/useTheme';
 import { IconBadgeColors, IconBadgeColorsDark } from '../../src/theme/themes';
-import { isTelugu, t_field } from '../../src/utils/lang';
+import { t_field } from '../../src/utils/lang';
 import AppDatePicker from '@/src/components/AppDatePicker';
 import LogoLoader from '../../src/components/LogoLoader';
 import ReadAloudButton from '../../src/components/ReadAloudButton';
@@ -76,7 +77,7 @@ function getSubjectStyle(subject: string = ''): SubjectConfig {
     return { color: '#7C3AED', icon: 'biotech', gradient: ['#6D28D9', '#8B5CF6', '#A78BFA'] as const, darkGradient: ['#4C1D95', '#6D28D9', '#7C3AED'] as const, label: 'Science' };
   if (s.includes('english'))
     return { color: '#D97706', icon: 'menu-book', gradient: ['#B45309', '#D97706', '#FBBF24'] as const, darkGradient: ['#78350F', '#B45309', '#D97706'] as const, label: 'English' };
-  if (s.includes('telugu') || s.includes('hindi'))
+  if (s.includes(localEnglishName.toLowerCase()) || s.includes('hindi'))
     return { color: '#DC2626', icon: 'translate', gradient: ['#B91C1C', '#DC2626', '#F87171'] as const, darkGradient: ['#7F1D1D', '#B91C1C', '#DC2626'] as const, label: 'Language' };
   if (s.includes('social'))
     return { color: '#DB2777', icon: 'public', gradient: ['#BE185D', '#DB2777', '#F472B6'] as const, darkGradient: ['#831843', '#BE185D', '#DB2777'] as const, label: 'Social Studies' };
@@ -140,7 +141,7 @@ function MiniCalendar({
 }) {
   const { theme, isDark } = useTheme();
   const { i18n: translationI18n } = useTranslation();
-  const dateLocale = isTelugu(translationI18n.language) ? 'te-IN' : 'en-IN';
+  const dateLocale = dateLanguage(translationI18n.language);
   const todayYmd = toYmd(new Date());
 
   const [viewYear, setViewYear] = useState(() => parseInt(selectedYmd.split('-')[0]));
@@ -449,7 +450,7 @@ function DateSelectorButton({
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
   const { t, i18n: translationI18n } = useTranslation();
-  const dateLocale = isTelugu(translationI18n.language) ? 'te-IN' : 'en-IN';
+  const dateLocale = dateLanguage(translationI18n.language);
 
   if (Platform.OS === 'web' && onSelect) {
     return (
@@ -540,7 +541,7 @@ function HistoryOverview({
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
   const { t, i18n: translationI18n } = useTranslation();
-  const dateLocale = isTelugu(translationI18n.language) ? 'te-IN' : 'en-IN';
+  const dateLocale = dateLanguage(translationI18n.language);
   const daysWithEntries = Object.values(counts).filter(count => count > 0).length;
   const railRef = useRef<ScrollView>(null);
 
@@ -699,7 +700,7 @@ function TaskCard({ item, index, hideAttachments }: { item: DiaryEntry; index: n
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
   const subj = getSubjectStyle(item.subjectName || item.title);
   const pressed = useSharedValue(0);
-  const dateLocale = isTelugu(translationI18n.language) ? 'te-IN' : 'en-IN';
+  const dateLocale = dateLanguage(translationI18n.language);
   const localizedTitle = t_field(item.title, item.titleTe);
   const localizedContent = t_field(item.content, item.contentTe);
   const photos = normalizeDiaryAttachments(item.attachments);
@@ -1042,7 +1043,7 @@ export default function DiaryScreen() {
   }, [user?.userId]);
 
   // Hero metadata
-  const dateLocale = isTelugu(i18n.language) ? 'te-IN' : 'en-IN';
+  const dateLocale = dateLanguage(i18n.language);
   const monthShort = today.toLocaleDateString(dateLocale, { month: 'short' }).toUpperCase();
   const dayNum = today.getDate().toString();
   const weekday = today.toLocaleDateString(dateLocale, { weekday: 'short' }).toUpperCase();
